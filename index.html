@@ -73,6 +73,14 @@ h3{margin:0 0 8px;font-size:16px}
 .now .btn.w{background:#fff;color:var(--kid)}
 .now.over{background:linear-gradient(135deg,#b91c1c,#ea580c)}
 .now.due{box-shadow:0 0 0 4px #f59e0b inset}
+.now .clock.paused{opacity:.75}
+.lgx{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;font-size:12px;color:var(--muted);margin:8px 0 4px}
+.lgx span{display:inline-flex;align-items:center;gap:6px}
+.lgx .sw{display:inline-block;width:22px;height:10px;border-radius:3px}
+.lgx .sw.run{background:repeating-linear-gradient(135deg,#2563eb 0 5px,rgba(255,255,255,.6) 5px 10px)}
+.lgx .sw.ovr{background:repeating-linear-gradient(135deg,rgba(234,88,12,.95) 0 4px,rgba(251,191,36,.95) 4px 8px)}
+.lgx .sw.nowl{height:2px;background:var(--now);position:relative}
+.lgx .sw.nowl::before{content:'';position:absolute;left:-3px;top:-3px;width:8px;height:8px;border-radius:50%;background:var(--now)}
 .now .clock.late{color:#fde68a}
 .now.ring{animation:ring .5s ease-in-out 6}
 @keyframes ring{0%,100%{transform:none}25%{transform:rotate(-1.2deg) scale(1.01)}75%{transform:rotate(1.2deg) scale(1.01)}}
@@ -235,7 +243,7 @@ var FP = (function () {
   var COLS = {
     tasks: [['name', 'Task'], ['nature', 'Nature'], ['emoji', 'Emoji'], ['link', 'Link'], ['active', 'Active']],
     plan: [['ref', 'Entry Ref'], ['type', 'Planning/Workdone'], ['kid', 'Kids'], ['date', 'Date'], ['from', 'Time_Fr'], ['to', 'Time_To'], ['task', 'Task'], ['by', 'Created by'], ['note', 'Note'], ['made', 'Created at']],
-    done: [['ref', 'Entry Ref'], ['type', 'Planning/Workdone'], ['kid', 'Kids'], ['date', 'Date'], ['from', 'Time_Fr'], ['to', 'Time_To'], ['task', 'Task'], ['by', 'Created by'], ['planRef', 'Plan Ref'], ['status', 'Status'], ['result', 'Result'], ['min', 'Minutes'], ['tickets', 'Tickets used'], ['overrun', 'Overrun (min)'], ['card', 'Card'], ['note', 'Note'], ['made', 'Created at'], ['due', 'Planned end']],
+    done: [['ref', 'Entry Ref'], ['type', 'Planning/Workdone'], ['kid', 'Kids'], ['date', 'Date'], ['from', 'Time_Fr'], ['to', 'Time_To'], ['task', 'Task'], ['by', 'Created by'], ['planRef', 'Plan Ref'], ['status', 'Status'], ['result', 'Result'], ['min', 'Minutes'], ['tickets', 'Tickets used'], ['overrun', 'Overrun (min)'], ['card', 'Card'], ['note', 'Note'], ['made', 'Created at'], ['pausedAt', 'Paused at'], ['pauseMin', 'Paused min'], ['due', 'Will finish']],
     template: [['kid', 'Kids'], ['day', 'Day'], ['from', 'Time_Fr'], ['to', 'Time_To'], ['task', 'Task']],
     tickets: [['ref', 'Entry Ref'], ['kid', 'Kids'], ['date', 'Date'], ['time', 'Time'], ['change', 'Change'], ['kind', 'Kind'], ['reason', 'Reason'], ['relRef', 'Related Ref'], ['by', 'Created by']],
     cards: [['ref', 'Entry Ref'], ['kid', 'Kids'], ['date', 'Date'], ['color', 'Card'], ['count', 'Count'], ['overrun', 'Overrun (min)'], ['relRef', 'Related Ref'], ['status', 'Status'], ['applied', 'Applied on'], ['reason', 'Reason'], ['by', 'Created by']],
@@ -243,9 +251,12 @@ var FP = (function () {
     targets: [['id', 'ID'], ['kid', 'Kids'], ['term', 'Term'], ['title', 'Target'], ['due', 'Due date'], ['kind', 'Kind'], ['goal', 'Goal'], ['progress', 'Progress'], ['task', 'Task'], ['since', 'Since'], ['done', 'Achieved'], ['note', 'Note'], ['by', 'Created by']]
   };
   var SHEET_NAMES = { tasks: 'Tasks', plan: 'Planning', done: 'Workdone', template: 'Template', tickets: 'Tickets', cards: 'Cards', targets: 'Targets', messages: 'Messages' };
-  var NUM_KEYS = { min: 1, tickets: 1, overrun: 1, change: 1, count: 1, goal: 1, progress: 1 };
+  var NUM_KEYS = { min: 1, tickets: 1, overrun: 1, change: 1, count: 1, goal: 1, progress: 1, pauseMin: 1 };
+  // from this day on: every planned gaming slot gives its tickets, every Toxic session pays for the time played,
+  // no ticket is needed to start, the balance may go below zero, and no automatic cards
+  var NEW_TICKETS_FROM = '2026-11-28';
   var DATE_KEYS = { date: 1, due: 1, since: 1, applied: 1 };
-  var TIME_KEYS = { from: 1, to: 1, time: 1, due: 1 };
+  var TIME_KEYS = { from: 1, to: 1, time: 1, pausedAt: 1, due: 1 };
 
   /* ---------- dates & times ---------- */
   function pad(n, w) { n = String(n); while (n.length < (w || 2)) n = '0' + n; return n; }
@@ -385,7 +396,9 @@ var FP = (function () {
   function childrenOf(settings) { return (settings.kids || []).filter(function (k) { return !k.adult; }); }
   function byRef(list, ref) { for (var i = 0; i < list.length; i++) if (list[i].ref === ref) return list[i]; return null; }
   function doneFor(db, planRef) { return db.done.filter(function (w) { return w.planRef === planRef; }); }
-  function running(db, kid) { return db.done.filter(function (w) { return w.status === 'Running' && (!kid || w.kid === kid); }); }
+  function running(db, kid) { return db.done.filter(function (w) { return (w.status === 'Running' || w.status === 'Paused') && (!kid || w.kid === kid); }); }
+  function openEnd(w, fallbackA) { return w.status === 'Paused' && w.pausedAt ? abs(w.date, w.pausedAt) : fallbackA; }
+  function ticketsFor(w) { return w.min > 0 ? Math.max(1, Math.ceil(w.min / TICKET_MIN)) : 0; }
   function balance(db, kid) { return db.tickets.reduce(function (s, t) { return t.kid === kid ? s + (+t.change || 0) : s; }, 0); }
   function sortPlans(a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : toMin(a.from) - toMin(b.from); }
 
@@ -416,6 +429,7 @@ var FP = (function () {
   function resultOf(db, w) {
     if (w.status === 'Cancelled') return 'Cancelled';
     if (w.status === 'Running') return 'Running';
+    if (w.status === 'Paused') return 'Paused';
     if (/^Split from \d+/.test(w.note || '')) return 'Split part (' + String(w.note).match(/^Split from (\d+)/)[1] + ')';
     var p = w.planRef ? byRef(db.plan, w.planRef) : null;
     if (!p) return 'Unplanned';
@@ -435,7 +449,7 @@ var FP = (function () {
     var nowA = abs(now.date, now.time), s = abs(p.date, p.from), e = s + span(p.from, p.to);
     var w = ws.filter(function (x) { return x.status !== 'Cancelled'; })[0];
     var c = ws.filter(function (x) { return x.status === 'Cancelled'; })[0];
-    if (w && w.status === 'Running') return { state: 'running', w: w };
+    if (w && (w.status === 'Running' || w.status === 'Paused')) return { state: 'running', w: w };
     if (w) {
       var ws2 = abs(w.date, w.from), we2 = ws2 + span(w.from, w.to);
       return { state: w.task !== p.task ? 'changed' : 'done', w: w, late: Math.max(0, ws2 - s), over: Math.max(0, we2 - e) };
@@ -448,31 +462,12 @@ var FP = (function () {
 
   /* ---------- tickets earned by a planned Toxic slot ---------- */
   function slotTickets(p) { return Math.max(1, Math.floor(span(p.from, p.to) / TICKET_MIN)); }
-  function slotState(db, p, now) {
-    var earned = db.tickets.filter(function (t) { return t.relRef === p.ref && t.kind === 'Earned'; })[0];
-    if (earned) return { state: 'earned', n: +earned.change, need: [] };
-    var need = db.plan.filter(function (q) {
-      if (q.kid !== p.kid || q.date !== p.date || q.ref === p.ref) return false;
-      var n = natureOf(db, q.task);
-      return (n === 'Academic' || n === 'Development') && toMin(q.from) < toMin(p.from);
-    }).filter(function (q) {
-      return !doneFor(db, q.ref).some(function (w) {
-        var n = natureOf(db, w.task);
-        return w.status === 'Done' && (n === 'Academic' || n === 'Development');
-      });
-    });
-    if (!need.length) return { state: p.date <= now.date ? 'ready' : 'future', n: slotTickets(p), need: [] };
-    var over = abs(now.date, now.time) >= abs(p.date, p.from) + span(p.from, p.to);
-    return { state: over ? 'lost' : 'waiting', n: slotTickets(p), need: need };
-  }
-
   /* ---------- finishing a session (also computes cards for Toxic) ---------- */
   function finishRow(db, w, endAbs, ctx, autoNote, now) {
     var startA = abs(w.date, w.from);
     if (endAbs < startA) endAbs = startA;
     w.to = fromMin(endAbs);
-    w.min = endAbs - startA;
-    w.status = 'Done';
+    w.status = 'Done'; w.pausedAt = ''; w.due = '';
     if (autoNote) w.note = (w.note ? w.note + ' · ' : '') + autoNote;
     applyResult(db, w, ctx);
     upd(db, 'done', w);
@@ -480,8 +475,9 @@ var FP = (function () {
   }
   function applyResult(db, w, ctx) {
     w.result = resultOf(db, w);
-    w.min = w.status === 'Done' ? span(w.from, w.to) : (w.status === 'Cancelled' ? 0 : w.min || 0);
-    if (natureOf(db, w.task) === 'Toxic' && w.status === 'Done' && !isAdult(db, w.kid)) {
+    w.min = w.status === 'Done' ? Math.max(0, span(w.from, w.to) - (+w.pauseMin || 0)) : (w.status === 'Cancelled' ? 0 : w.min || 0);
+    var tox = natureOf(db, w.task) === 'Toxic' && !isAdult(db, w.kid);
+    if (tox && w.status === 'Done' && w.date < NEW_TICKETS_FROM && +w.tickets > 0) { // the old rules (cards) only for entries made under them
       var allowed = (+w.tickets || 0) * TICKET_MIN;
       var over = Math.max(0, w.min - allowed);
       w.overrun = over;
@@ -504,15 +500,15 @@ var FP = (function () {
       var p = w.planRef ? byRef(db.plan, w.planRef) : null;
       w.overrun = p ? Math.max(0, abs(w.date, w.from) + w.min - (abs(p.date, p.from) + span(p.from, p.to))) : 0;
       w.card = '';
+      if (tox) w.tickets = ticketsFor(w);
     }
   }
   function dueEnd(db, w) {
-    var s = abs(w.date, w.from);
-    if (natureOf(db, w.task) === 'Toxic' && !isAdult(db, w.kid)) return s + (+w.tickets || 0) * TICKET_MIN;
-    if (w.due && /^\d\d:\d\d$/.test(w.due)) return Math.max(s, abs(w.date, w.due)); // finish time chosen when starting
+    var s = abs(w.date, w.from), pm = +w.pauseMin || 0;
+    if (w.due && isTime(w.due) && toMin(w.due) > toMin(w.from)) return abs(w.date, w.due) + pm; // "will finish" chosen by the child
     var p = w.planRef ? byRef(db.plan, w.planRef) : null;
-    if (p) return Math.max(s, abs(p.date, p.from) + span(p.from, p.to));
-    return s + 60;
+    if (p) return Math.max(s, abs(p.date, p.from) + span(p.from, p.to)) + pm;
+    return s + 60 + pm;
   }
 
   /* ---------- housekeeping: runs before every read/write ---------- */
@@ -520,6 +516,10 @@ var FP = (function () {
     var nowA = abs(now.date, now.time), ctx = { by: 'Auto' };
     // 1) forgotten sessions finish automatically 30 min after they were due
     running(db).forEach(function (w) {
+      if (w.status === 'Paused') {
+        if (w.date < now.date) { finishRow(db, w, openEnd(w, abs(w.date, w.from)), ctx, 'Auto-finished (was paused)', now); }
+        return;
+      }
       var due = dueEnd(db, w);
       if (nowA >= due + AUTO_FINISH_MIN) {
         var poison = natureOf(db, w.task) === 'Toxic';
@@ -538,7 +538,7 @@ var FP = (function () {
         // fill only the time not already covered by real entries
         var ps = abs(p.date, p.from), pe = ps + span(p.from, p.to);
         var busy = db.done.filter(function (x) { return x.kid === p.kid && x.by !== 'Auto' && x.from && x.status !== 'Cancelled'; })
-          .map(function (x) { var s0 = abs(x.date, x.from); return [s0, x.status === 'Running' ? nowA : s0 + span(x.from, x.to)]; })
+          .map(function (x) { var s0 = abs(x.date, x.from); return [s0, x.status === 'Running' ? nowA : x.status === 'Paused' ? openEnd(x, nowA) : s0 + span(x.from, x.to)]; })
           .filter(function (b) { return b[0] < pe && ps < b[1]; }).sort(function (a, b) { return a[0] - b[0]; });
         var gaps = [], cur = ps;
         busy.forEach(function (b) { if (b[0] > cur) gaps.push([cur, Math.min(b[0], pe)]); cur = Math.max(cur, b[1]); });
@@ -553,11 +553,41 @@ var FP = (function () {
         });
         linked[p.ref] = true;
       }
-      // 3) Toxic slot tickets once the Academic/Development tasks before it are done
-      if (n === 'Toxic' && !isAdult(db, p.kid)) {
-        var st = slotState(db, p, now);
-        if (st.state === 'ready') ins(db, 'tickets', { ref: nextRef(db), kid: p.kid, date: now.date, time: now.time, change: st.n, kind: 'Earned', reason: 'Planned ' + p.task + ' ' + p.from + '–' + p.to + ' (' + uk(p.date) + ')', relRef: p.ref, by: 'Auto' });
-      }
+    });
+    syncTickets(db, now);
+  }
+  /* tickets: a planned gaming slot gives its tickets once its day has come; a finished Toxic session pays 1 per 15 min played.
+     Kept in step with every change (edits, deletes, imports, typing in the sheet). */
+  function syncTickets(db, now) {
+    var lim = addDays(now.date, -30); if (lim < NEW_TICKETS_FROM) lim = NEW_TICKETS_FROM;
+    var sums = {}, seen = {}, mine = {};
+    db.tickets.forEach(function (t) { if (t.relRef && (t.kind === 'Used' || t.kind === 'Daily' || t.kind === 'Earned')) mine[t.relRef] = 1; });
+    db.tickets.forEach(function (t) {
+      if (!t.relRef || !mine[t.relRef]) return; // only rows about gaming slots and Toxic sessions (not rewards etc.)
+      var x = sums[t.relRef] || (sums[t.relRef] = { daily: 0, use: 0, kid: t.kid, date: t.date });
+      if (t.kind === 'Daily' || t.kind === 'Earned') x.daily += +t.change || 0;
+      else if (t.kind === 'Used' || t.kind === 'Refund') x.use += +t.change || 0;
+      if (t.date > x.date) x.date = t.date;
+    });
+    var add = function (kid, change, kind, reason, rel) { ins(db, 'tickets', { ref: nextRef(db), kid: kid, date: now.date, time: now.time, change: change, kind: kind, reason: reason, relRef: rel, by: 'Auto' }); };
+    db.plan.forEach(function (p) {
+      if (p.date < lim || p.date > now.date || natureOf(db, p.task) !== 'Toxic' || !kidOf(db, p.kid) || isAdult(db, p.kid)) return;
+      seen[p.ref] = 1;
+      var want = slotTickets(p), have = (sums[p.ref] || {}).daily || 0;
+      if (want !== have) add(p.kid, want - have, 'Daily', (have ? 'Gaming time changed ' : 'Gaming time ') + p.task + ' ' + p.from + '–' + p.to + ' (' + uk(p.date) + ')', p.ref);
+    });
+    db.done.forEach(function (w) {
+      if (w.date < lim || natureOf(db, w.task) !== 'Toxic' || !kidOf(db, w.kid) || isAdult(db, w.kid)) return;
+      seen[w.ref] = 1;
+      if (w.status === 'Running' || w.status === 'Paused') return; // paid when finished
+      var want = w.status === 'Done' ? -ticketsFor(w) : 0, have = (sums[w.ref] || {}).use || 0;
+      if (want !== have) add(w.kid, want - have, 'Used', w.task + ' ' + (w.min || 0) + ' min (' + uk(w.date) + ')' + (have ? ' – changed' : ''), w.ref);
+    });
+    Object.keys(sums).forEach(function (r) { // plans or sessions that were removed or are no longer Toxic
+      var x = sums[r];
+      if (seen[r] || x.date < lim) return;
+      if (x.daily) add(x.kid, -x.daily, 'Daily', 'Gaming time removed', r);
+      if (x.use) add(x.kid, -x.use, 'Refund', 'Toxic entry ' + r + ' removed or changed', r);
     });
   }
 
@@ -578,59 +608,67 @@ var FP = (function () {
       if (p.planRef && !plan) throw err('That plan no longer exists');
       if (plan && plan.kid !== p.kid) throw err('That plan belongs to ' + plan.kid);
       if (plan && doneFor(db, plan.ref).some(function (w) { return w.status !== 'Cancelled'; })) throw err('That plan has already been started');
-      var run = running(db, p.kid)[0];
-      if (run) {
-        if (!p.finishRunning) throw err('RUNNING:' + run.task);
-        finishRow(db, run, Math.max(abs(run.date, run.from), abs(date, at)), ctx, '', now);
-      }
+      running(db, p.kid).forEach(function (o) { finishRow(db, o, openEnd(o, Math.max(abs(o.date, o.from), abs(date, at))), ctx, '', now); }); // one task at a time
       if (plan && plan.task !== p.task && natureOf(db, plan.task) === 'Living') plan = null; // doing something else during School/Free etc. is simply unplanned
-      var nature = natureOf(db, p.task), n = 0, due = '';
-      if (p.due) {
-        needTime(p.due);
-        var dm = toMin(p.due) - toMin(at);
-        if (dm <= 0) throw err('The finish time must be after the start time');
-        due = p.due;
-      }
-      var ref = nextRef(db);
-      if (nature === 'Toxic' && !isAdult(db, p.kid)) {
-        n = due ? Math.ceil((toMin(due) - toMin(at)) / TICKET_MIN) : Math.max(1, Math.round(+p.tickets || 1));
-        if (due) due = fromMin(Math.min(1439, toMin(at) + n * TICKET_MIN));
-        if (balance(db, p.kid) < n) throw err('NO_TICKETS');
-        ins(db, 'tickets', { ref: nextRef(db), kid: p.kid, date: now.date, time: now.time, change: -n, kind: 'Used', reason: p.task + ' (' + n * TICKET_MIN + ' min)', relRef: ref, by: ctx.name });
-      }
-      var w = ins(db, 'done', { ref: ref, type: 'Workdone', kid: p.kid, date: date, from: at, to: '', task: p.task, by: ctx.name, planRef: plan ? plan.ref : '', status: 'Running', result: 'Running', min: 0, tickets: n, overrun: 0, card: '', note: String(p.note || '').slice(0, 300), made: stamp(now), due: due });
-      return { ref: w.ref, due: due };
+      var due = '';
+      if (p.due) { needTime(p.due); if (toMin(p.due) <= toMin(at)) throw err('The finish time must be after the start time'); due = p.due; }
+      var w = ins(db, 'done', { ref: nextRef(db), type: 'Workdone', kid: p.kid, date: date, from: at, to: '', task: p.task, by: ctx.name, planRef: plan ? plan.ref : '', status: 'Running', result: 'Running', min: 0, tickets: 0, overrun: 0, card: '', note: String(p.note || '').slice(0, 300), made: stamp(now), pausedAt: '', pauseMin: 0, due: due });
+      return { ref: w.ref };
     },
     finish: function (db, p, ctx, now) {
       var w = byRef(db.done, p.ref);
-      if (!w || w.status !== 'Running') throw err('This session is not running');
-      var endA = abs(now.date, now.time);
+      if (!w || (w.status !== 'Running' && w.status !== 'Paused')) throw err('This session is not running');
+      var endA = openEnd(w, abs(now.date, now.time));
       if (p.at) { needTime(p.at); endA = abs(w.date, p.at); if (endA < abs(w.date, w.from)) endA += 1440; if (endA > abs(now.date, now.time) + 1) throw err('Finish time is in the future'); }
       if (p.note) w.note = String(p.note).slice(0, 300);
       var ch = finishRow(db, w, endA, ctx, '', now);
       return { ref: w.ref, card: w.card, changed: ch.length };
     },
-    extend: function (db, p, ctx, now) {
+    editRun: function (db, p, ctx, now) {
       var w = byRef(db.done, p.ref);
-      if (!w || w.status !== 'Running' || natureOf(db, w.task) !== 'Toxic') throw err('Only a running Toxic session can be extended');
-      if (isAdult(db, w.kid)) throw err('Grown-ups do not use tickets');
-      var n = Math.max(1, Math.round(+p.tickets || 1));
-      if (balance(db, w.kid) < n) throw err('NO_TICKETS');
-      ins(db, 'tickets', { ref: nextRef(db), kid: w.kid, date: now.date, time: now.time, change: -n, kind: 'Used', reason: 'Extra time for ' + w.task, relRef: w.ref, by: ctx.name });
-      w.tickets = (+w.tickets || 0) + n;
-      if (w.due) w.due = fromMin(Math.min(1439, toMin(w.due) + n * TICKET_MIN));
+      if (!w || (w.status !== 'Running' && w.status !== 'Paused')) throw err('This session is not running');
+      if (ctx.role !== 'parent' && !canEditDay(ctx, w.date, now)) throw err('Ask a parent to change this');
+      var nowA = abs(now.date, now.time);
+      if (p.from && p.from !== w.from) {
+        if (ctx.role !== 'parent' && natureOf(db, w.task) === 'Toxic' && !isAdult(db, w.kid)) throw err('Only a parent can change when a Toxic task started');
+        needTime(p.from, 'Start');
+        var fa = abs(w.date, p.from);
+        if (fa > nowA) throw err('Start time is in the future');
+        if (w.status === 'Paused' && w.pausedAt && fa > abs(w.date, w.pausedAt)) throw err('Start must be before the pause');
+        w.from = p.from;
+      }
+      if (p.to) { // finished already
+        needTime(p.to, 'Finish');
+        var ta = abs(w.date, p.to);
+        if (ta <= abs(w.date, w.from)) throw err('The finish time must be after the start time');
+        if (ta > nowA + 1) throw err('That time hasn’t happened yet');
+        if (w.status === 'Paused') { w.pauseMin = (+w.pauseMin || 0) + Math.max(0, ta - abs(w.date, w.pausedAt || p.to)); w.pausedAt = ''; }
+        var ch = finishRow(db, w, ta, ctx, '', now);
+        return { ref: w.ref, finished: true, changed: ch.length };
+      }
+      if (p.due !== undefined) {
+        var d = String(p.due || '');
+        if (d) { needTime(d, 'Finish'); if (toMin(d) <= toMin(w.from)) throw err('The finish time must be after the start time'); }
+        w.due = d;
+      }
       upd(db, 'done', w);
-      return { tickets: w.tickets };
+      return { ref: w.ref };
     },
-    // change (or clear) the finish time of a running session – drives the timer and the alarm
-    setDue: function (db, p, ctx, now) {
+    pause: function (db, p, ctx, now) {
       var w = byRef(db.done, p.ref);
       if (!w || w.status !== 'Running') throw err('This session is not running');
-      if (natureOf(db, w.task) === 'Toxic' && !isAdult(db, w.kid)) throw err('For more time on a Toxic task, use +1 🎟');
-      var due = String(p.due || '');
-      if (due) { needTime(due); if (toMin(due) <= toMin(w.from)) throw err('The finish time must be after the start time'); }
-      w.due = due; upd(db, 'done', w);
-      return { ref: w.ref, due: due };
+      if (w.date !== now.date) throw err('Press Finish instead');
+      w.status = 'Paused'; w.result = 'Paused'; w.pausedAt = now.time; upd(db, 'done', w);
+      return { ref: w.ref };
+    },
+    resume: function (db, p, ctx, now) {
+      var w = byRef(db.done, p.ref);
+      if (!w || w.status !== 'Paused') throw err('This session is not paused');
+      if (w.date !== now.date) throw err('Press Finish instead');
+      running(db, w.kid).forEach(function (o) { if (o !== w) finishRow(db, o, openEnd(o, abs(now.date, now.time)), ctx, '', now); });
+      w.pauseMin = (+w.pauseMin || 0) + Math.max(0, toMin(now.time) - toMin(w.pausedAt || now.time));
+      w.status = 'Running'; w.result = 'Running'; w.pausedAt = ''; upd(db, 'done', w);
+      return { ref: w.ref };
     },
     change: function (db, p, ctx, now) {
       var w = byRef(db.done, p.ref);
@@ -647,8 +685,8 @@ var FP = (function () {
       if (p.ref) {
         var w = byRef(db.done, p.ref);
         if (!w) throw err('Entry not found');
-        if (w.status === 'Running') {
-          if (natureOf(db, w.task) === 'Toxic') {
+        if (w.status === 'Running' || w.status === 'Paused') {
+          if (natureOf(db, w.task) === 'Toxic' && w.date < NEW_TICKETS_FROM) {
             var el = abs(now.date, now.time) - abs(w.date, w.from);
             if (el > 5 && ctx.role !== 'parent') throw err('Too late to cancel – press Finish');
             if (+w.tickets) ins(db, 'tickets', { ref: nextRef(db), kid: w.kid, date: now.date, time: now.time, change: +w.tickets, kind: 'Refund', reason: 'Cancelled ' + w.task, relRef: w.ref, by: ctx.name });
@@ -673,12 +711,11 @@ var FP = (function () {
       var date = isDate(p.date) ? p.date : now.date;
       if (!canEditDay(ctx, date, now)) throw err('Ask a parent to add older days');
       var poison = natureOf(db, p.task) === 'Toxic';
-      if (poison && ctx.role !== 'parent') throw err('Use Start for Toxic tasks (it needs tickets)');
       if (abs(date, p.from) + span(p.from, p.to) > abs(now.date, now.time) + 1) throw err('That time hasn’t happened yet');
       var plan = p.planRef ? byRef(db.plan, p.planRef) : null;
       if (plan && plan.task !== p.task && natureOf(db, plan.task) === 'Living') plan = null;
       slotCheck(db, 'done', { kid: p.kid, date: date, from: p.from, to: p.to }, ctx, now, null);
-      var ref = nextRef(db), n = poison ? Math.max(0, Math.round(+p.tickets || 0)) : 0;
+      var ref = nextRef(db), n = poison && date < NEW_TICKETS_FROM ? Math.max(0, Math.round(+p.tickets || 0)) : 0;
       if (n) ins(db, 'tickets', { ref: nextRef(db), kid: p.kid, date: now.date, time: now.time, change: -n, kind: 'Used', reason: p.task + ' (added by parent)', relRef: ref, by: ctx.name });
       var w = ins(db, 'done', { ref: ref, type: 'Workdone', kid: p.kid, date: date, from: p.from, to: p.to, task: p.task, by: ctx.name, planRef: plan ? plan.ref : '', status: 'Done', result: '', min: 0, tickets: n, overrun: 0, card: '', note: String(p.note || '').slice(0, 300), made: stamp(now) });
       applyResult(db, w, ctx);
@@ -696,11 +733,11 @@ var FP = (function () {
       if (w.status === 'Done') slotCheck(db, 'done', { kid: w.kid, date: ctx.role === 'parent' && isDate(p.date) ? p.date : w.date, from: p.from || w.from, to: p.to || w.to }, ctx, now, w);
       if (p.task) { needTask(db, p.task); if (ctx.role !== 'parent' && natureOf(db, p.task) === 'Toxic') throw err('Ask a parent'); w.task = p.task; }
       if (p.from) { needTime(p.from, 'From'); w.from = p.from; }
-      if (p.to && w.status !== 'Running') { needTime(p.to, 'To'); w.to = p.to; }
+      if (p.to && w.status !== 'Running' && w.status !== 'Paused') { needTime(p.to, 'To'); w.to = p.to; }
       if (ctx.role === 'parent' && isDate(p.date)) w.date = p.date;
-      if (ctx.role === 'parent' && p.tickets != null && w.status !== 'Running') w.tickets = Math.max(0, Math.round(+p.tickets));
+      if (ctx.role === 'parent' && p.tickets != null && w.status === 'Done' && w.date < NEW_TICKETS_FROM) w.tickets = Math.max(0, Math.round(+p.tickets));
       if (p.note != null) w.note = String(p.note).slice(0, 300);
-      if (w.status !== 'Running') applyResult(db, w, ctx);
+      if (w.status !== 'Running' && w.status !== 'Paused') applyResult(db, w, ctx);
       upd(db, 'done', w);
       var after = w.task + ' ' + w.from + '–' + (w.to || '…');
       if (after !== before) msg(db, now, 'Edit', ctx.name + ' changed Workdone ' + w.ref + ' (' + w.kid + ', ' + uk(w.date) + '): ' + before + ' → ' + after, [w.ref], ctx.name);
@@ -781,7 +818,7 @@ var FP = (function () {
         if (was !== now2) msg(db, now, 'Edit', ctx.name + ' changed Plan ' + row.ref + ': ' + was + ' → ' + now2, [row.ref], ctx.name);
       }
       else row = ins(db, 'plan', { ref: nextRef(db), type: 'Planning', kid: e.kid, date: e.date, from: e.from, to: e.to, task: e.task, by: ctx.name, note: String(e.note || '').slice(0, 300), made: stamp(now) });
-      doneFor(db, row.ref).forEach(function (w) { if (w.status !== 'Running') { applyResult(db, w, ctx); upd(db, 'done', w); } });
+      doneFor(db, row.ref).forEach(function (w) { if (w.status !== 'Running' && w.status !== 'Paused') { applyResult(db, w, ctx); upd(db, 'done', w); } });
       var ch = takeSlot(db, 'plan', row, ctx, now, false, planBefore);
       return { ref: row.ref, changed: ch.length };
     },
@@ -1026,7 +1063,7 @@ var FP = (function () {
       }
       if (!e.length && o.status === 'Done') {
         if (abs(o.date, o.from) + span(o.from, o.to) > abs(now.date, now.time) + 1) e.push('That time hasn’t happened yet');
-        var run = db.done.filter(function (w) { return w.kid === o.kid && w.status === 'Running' && abs(w.date, w.from) < abs(o.date, o.from) + span(o.from, o.to) && abs(o.date, o.from) < abs(now.date, now.time); })[0];
+        var run = db.done.filter(function (w) { return w.kid === o.kid && (w.status === 'Running' || w.status === 'Paused') && abs(w.date, w.from) < abs(o.date, o.from) + span(o.from, o.to) && abs(o.date, o.from) < abs(now.date, now.time); })[0];
         if (run) e.push('Overlaps ' + run.task + ' which is still running – finish it first');
         var clash2 = okDone.filter(function (w) { return w.kid === o.kid && w.date === o.date && w.status === 'Done' && overlaps(w, o); })[0];
         if (clash2) e.push('Overlaps line ' + clash2.line + ' in the same file');
@@ -1062,7 +1099,7 @@ var FP = (function () {
       if (table === 'plan') { upd(db, 'plan', o); doneFor(db, o.ref).forEach(function (w) { if (w.status === 'Done') { applyResult(db, w, ctx); upd(db, 'done', w); } }); }
       else { applyResult(db, o, ctx); upd(db, 'done', o); }
     }
-    db[table].filter(function (o) { return o !== n && o.kid === n.kid && o.date === n.date && o.from && o.to && o.status !== 'Cancelled' && o.status !== 'Running' && !(skip && skip(o)); })
+    db[table].filter(function (o) { return o !== n && o.kid === n.kid && o.date === n.date && o.from && o.to && o.status !== 'Cancelled' && o.status !== 'Running' && o.status !== 'Paused' && !(skip && skip(o)); })
       .forEach(function (o) {
         var os = abs(o.date, o.from), oe = os + span(o.from, o.to);
         if (!(os < ne && ns < oe)) return;
@@ -1100,7 +1137,7 @@ var FP = (function () {
     var ns = abs(c.date, c.from), ne = ns + span(c.from, c.to), nowA = abs(now.date, now.time);
     db.done.forEach(function (o) {
       if (o === exclude || o.kid !== c.kid) return;
-      if (o.status === 'Running') { var rs = abs(o.date, o.from); if (rs < ne && ns < nowA) throw err('That time overlaps ' + o.task + ', which is still running – finish it first'); return; }
+      if (o.status === 'Running' || o.status === 'Paused') { var rs = abs(o.date, o.from); if (rs < ne && ns < nowA) throw err('That time overlaps ' + o.task + ', which is still running – finish it first'); return; }
       if (ctx.role !== 'parent' && o.date === c.date && o.from && o.to && o.status !== 'Cancelled' && natureOf(db, o.task) === 'Toxic') {
         var os = abs(o.date, o.from), oe = os + span(o.from, o.to);
         if (os < ne && ns < oe) throw err('That time overlaps a Toxic session (' + o.task + ' ' + o.from + '–' + o.to + ') – ask a parent');
@@ -1150,7 +1187,7 @@ var FP = (function () {
         if (r) { for (var k2 in b) r[k2] = b[k2]; after(r); }
         else {
           r = ins(db, T, snap(b)); after(r);
-          if (T === 'done' && natureOf(db, r.task) === 'Toxic' && +r.tickets) ins(db, 'tickets', { ref: nextRef(db), kid: r.kid, date: now.date, time: now.time, change: -r.tickets, kind: 'Used', reason: r.task + ' (restored by undo)', relRef: r.ref, by: ctx.name });
+          if (T === 'done' && natureOf(db, r.task) === 'Toxic' && +r.tickets && r.date < NEW_TICKETS_FROM) ins(db, 'tickets', { ref: nextRef(db), kid: r.kid, date: now.date, time: now.time, change: -r.tickets, kind: 'Used', reason: r.task + ' (restored by undo)', relRef: r.ref, by: ctx.name });
         }
       });
     }
@@ -1177,7 +1214,7 @@ var FP = (function () {
       if (x.status === 'exists') return;
       if (!x.ok) { n.blocked++; return; }
       var o = x.row, ref = o.refNum ? pad(o.refNum, 5) : nextRef(db);
-      if (natureOf(db, o.task) === 'Toxic' && o.status === 'Done' && o.tickets) ins(db, 'tickets', { ref: nextRef(db), kid: o.kid, date: now.date, time: now.time, change: -o.tickets, kind: 'Used', reason: o.task + ' (imported)', relRef: ref, by: ctx.name });
+      if (natureOf(db, o.task) === 'Toxic' && o.status === 'Done' && o.tickets && o.date < NEW_TICKETS_FROM) ins(db, 'tickets', { ref: nextRef(db), kid: o.kid, date: now.date, time: now.time, change: -o.tickets, kind: 'Used', reason: o.task + ' (imported)', relRef: ref, by: ctx.name });
       var w = ins(db, 'done', { ref: ref, type: 'Workdone', kid: o.kid, date: o.date, from: o.status === 'Cancelled' ? '' : o.from, to: o.status === 'Cancelled' ? '' : o.to, task: o.task, by: o.by || ctx.name, planRef: o.planRef, status: o.status, result: '', min: 0, tickets: o.status === 'Done' ? o.tickets : 0, overrun: 0, card: '', note: o.note, made: o.made || stamp(now) });
       x.ref = ref;
       if (o.status === 'Done') log(x, 'done', w, carve(db, 'done', w, ctx, now));
@@ -1204,7 +1241,7 @@ var FP = (function () {
       return (!from || d >= from) && (!to || d <= to);
     }).slice().reverse().map(function (m) { return { time: m.time, type: m.type, text: m.text, refs: m.refs || '', by: m.by, state: m.state || '' }; });
   }
-  var KID_ACTIONS = { start: 1, finish: 1, extend: 1, change: 1, cancel: 1, addDone: 1, editDone: 1, delDone: 1, targetInc: 1, redeem: 1, addTarget: 1, avatar: 1, setDue: 1 };
+  var KID_ACTIONS = { start: 1, finish: 1, change: 1, cancel: 1, addDone: 1, editDone: 1, delDone: 1, targetInc: 1, redeem: 1, addTarget: 1, avatar: 1, pause: 1, resume: 1, editRun: 1 };
 
   function exec(db, action, payload, ctx, now) {
     if (!ACTIONS[action]) throw err('Unknown action');
@@ -1246,7 +1283,7 @@ var FP = (function () {
         plans.forEach(function (p) { byN[natureOf(db, p.task)].plan += span(p.from, p.to); });
         dones.forEach(function (w) {
           if (w.status === 'Done') byN[natureOf(db, w.task)].done += +w.min || span(w.from, w.to);
-          if (w.status === 'Running') byN[natureOf(db, w.task)].done += Math.max(0, abs(now.date, now.time) - abs(w.date, w.from));
+          if (w.status === 'Running' || w.status === 'Paused') byN[natureOf(db, w.task)].done += Math.max(0, openEnd(w, abs(now.date, now.time)) - abs(w.date, w.from) - (+w.pauseMin || 0));
         });
         // each day × each task (Living is not part of the report)
         var tm = {}, z7 = function () { return [0, 0, 0, 0, 0, 0, 0]; };
@@ -1255,7 +1292,7 @@ var FP = (function () {
         dones.forEach(function (w) {
           var i = daysBetween(ws, w.date);
           if (REPORT_NATURES.indexOf(natureOf(db, w.task)) < 0 || i < 0 || i > 6) return;
-          var m = w.status === 'Done' ? (+w.min || span(w.from, w.to)) : w.status === 'Running' ? Math.max(0, abs(now.date, now.time) - abs(w.date, w.from)) : 0;
+          var m = w.status === 'Done' ? (+w.min || span(w.from, w.to)) : (w.status === 'Running' || w.status === 'Paused') ? Math.max(0, openEnd(w, abs(now.date, now.time)) - abs(w.date, w.from) - (+w.pauseMin || 0)) : 0;
           if (m > 0) trow(w.task).done[i] += m;
         });
         var sum7 = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
@@ -1287,18 +1324,17 @@ var FP = (function () {
         tk.forEach(function (t) {
           var a = abs(t.date, t.time || '00:00');
           if (a < wsA) startBal += +t.change || 0;
-          else if (a < weA) flow[t.kind] = (flow[t.kind] || 0) + (+t.change || 0);
+          else if (a < weA) { var kd = t.kind === 'Daily' ? 'Earned' : t.kind; flow[kd] = (flow[kd] || 0) + (+t.change || 0); }
         });
         var cards = db.cards.filter(function (c) { return c.kid === k.name; });
         var wkCards = cards.filter(function (c) { return c.date >= ws && c.date <= we && c.status !== 'Revoked'; });
         var activeY = cards.filter(function (c) { return c.color === 'Yellow' && c.status === 'Active'; }).length;
         var activeR = cards.filter(function (c) { return c.color === 'Red' && c.status === 'Active'; }).reduce(function (s, c) { return s + (+c.count || 1); }, 0);
-        var slots = plans.filter(function (p) { return natureOf(db, p.task) === 'Toxic' && p.date <= now.date; }).map(function (p) { return { plan: p, s: slotState(db, p, now) }; });
         var taskMin = {};
         dones.forEach(function (w) { if (w.status === 'Done') taskMin[w.task] = (taskMin[w.task] || 0) + (+w.min || 0); });
         var top = Object.keys(taskMin).filter(function (t) { return natureOf(db, t) !== 'Living'; }).sort(function (a, b) { return taskMin[b] - taskMin[a]; }).slice(0, 5).map(function (t) { return { task: t, min: taskMin[t] }; });
         return {
-          kid: k, byNature: byN, days: days, tasks: taskRows, stats: st, missed: missedList, unplanned: unplanned, top: top, slots: slots,
+          kid: k, byNature: byN, days: days, tasks: taskRows, stats: st, missed: missedList, unplanned: unplanned, top: top,
           tickets: { start: startBal, flow: flow, now: balance(db, k.name) },
           cards: {
             yellow: wkCards.filter(function (c) { return c.color === 'Yellow'; }).length,
@@ -1344,9 +1380,6 @@ var FP = (function () {
       h += '</table>';
       h += '<div style="margin-top:10px;font-size:14px;color:#374151">' + esc(L.onTime) + ' ' + s.onTime + ' · ' + esc(L.late) + ' ' + s.late + (s.lateMin ? ' (' + s.lateMin + 'm)' : '') + ' · ' + esc(L.overran) + ' ' + s.overran + (s.overMin ? ' (' + s.overMin + 'm)' : '') + ' · ' + esc(L.changed) + ' ' + s.changed + ' · ' + esc(L.cancelled) + ' ' + s.cancelled + ' · ' + esc(L.missed) + ' ' + s.missed + ' · ' + esc(L.unplanned) + ' ' + k.unplanned.length + '</div>';
       h += '<div style="margin-top:10px;font-size:14px;background:#f8fafc;border-radius:10px;padding:10px">🎟 <b>' + esc(L.tickets) + ':</b> ' + esc(L.startBal) + ' ' + t.start + ' · ' + esc(L.earned) + ' +' + (f.Earned || 0) + ' · ' + esc(L.granted) + ' ' + fmtSigned((f.Granted || 0)) + ' · ' + esc(L.used) + ' ' + ((f.Used || 0) + (f.Refund || 0)) + ' · ' + esc(L.deducted) + ' ' + ((f.Deducted || 0) + (f['Card deduction'] || 0)) + ' → <b>' + esc(L.balance) + ' ' + t.now + '</b><br>🟨 ' + k.cards.yellow + ' · 🟥 ' + k.cards.red + (k.cards.pendingDeduction ? ' · ' + k.cards.pendingDeduction + ' ' + esc(L.pending) : '') + '</div>';
-      if (k.slots.length) {
-        h += '<div style="margin-top:8px;font-size:13px;color:#374151">' + esc(L.poisonSlots) + ': ' + k.slots.map(function (x) { return esc(shortD(x.plan.date)) + ' ' + esc(x.plan.task) + ' – ' + (x.s.state === 'earned' ? '✅ ' + esc(L.slotEarned) + ' ' + x.s.n : x.s.state === 'lost' ? '❌ ' + esc(L.slotLost) : '…'); }).join(' · ') + '</div>';
-      }
       if (k.tasks && k.tasks.length) h += taskTableHtml(k, L);
       if (k.targets.length) {
         h += '<div style="margin-top:10px;font-weight:700">' + esc(L.targets) + '</div><ul style="margin:4px 0 0 18px;padding:0;font-size:14px">';
@@ -1411,7 +1444,7 @@ var FP = (function () {
     toMin: toMin, fromMin: fromMin, abs: abs, absToDate: absToDate, span: span, uk: uk, shortD: shortD, weekLabel: weekLabel, daysBetween: daysBetween,
     normDate: normDate, normTime: normTime, esc: esc, safeUrl: safeUrl, hm: hm,
     defaults: defaults, sampleTemplate: sampleTemplate, normNature: normNature, autoEmoji: autoEmoji, stamp: stamp, latestRef: latestRef, checkImport: checkImport, taskOf: taskOf, natureOf: natureOf, kidOf: kidOf, byRef: byRef, doneFor: doneFor,
-    running: running, balance: balance, slotCheck: slotCheck, sortPlans: sortPlans, planState: planState, slotState: slotState, resultOf: resultOf, dueEnd: dueEnd,
+    running: running, balance: balance, slotCheck: slotCheck, sortPlans: sortPlans, planState: planState, ticketsFor: ticketsFor, NEW_TICKETS_FROM: NEW_TICKETS_FROM, resultOf: resultOf, dueEnd: dueEnd,
     housekeeping: housekeeping, exec: exec, isAdult: isAdult, childrenOf: childrenOf, ACTIONS: ACTIONS, KID_ACTIONS: KID_ACTIONS, targetView: targetView, historyRows: historyRows,
     buildReport: buildReport, trends: trends, undoMsg: undoMsg, defaultRewards: defaultRewards, reportHtml: reportHtml, reportText: reportText
   };
@@ -1466,7 +1499,7 @@ const W = {
     startNow: '▶ Start now', startAt: 'Start at…', start: 'Start', finish: '■ Finish', finishNow: '■ Finish now', finishAt: 'Finish at…',
     doElse: '↺ Do something else instead', didIt: '✓ I already did it', cancelTask: '✕ Cancel this task', cancelRun: '✕ Cancel (didn’t do it)',
     changeTask: '↺ Change task', moreTime: '+1 🎟 (15 min)', open: 'Open ↗', reason: 'Reason', optional: 'optional',
-    now: 'Now', next: 'Next', allDone: 'All done for today 🎉', freeNow: 'Nothing planned right now', started: 'Started', timeLeft: 'Time left', over: 'over', endsAt: 'finish at', elapsed: 'Time so far', timesUp: "Time's up!", timesUpHint: 'Press Finish when you are ready', noEnd: 'No finish time – set an alarm:', minShort: 'min', soundOn: 'Alarm sound on', soundOff: 'Alarm sound off', ownTT: 'Own timetable', ownTTon: 'Own timetable ✓', ownTTwarn: 'Hide this timetable? Its entries stay in the sheet.', myDay: 'My day',
+    now: 'Now', next: 'Next', allDone: 'All done for today 🎉', freeNow: 'Nothing planned right now', started: 'Started', pause: 'Pause', resume: 'Resume', finished: 'Finished', editTime: 'Edit time', willFinish: 'Will finish', finishW: 'Finish', nowW: 'Now', pickDur: 'Or pick a duration', durationW: 'Duration', finishAfter: 'The finish time must be after the start', startFuture: 'The start time can’t be in the future', lgRun: 'In progress', lgOver: 'Past the planned finish', lgNow: 'Now', pausedW: 'Paused', soFar: 'so far', perQuarter: '1 🎟 per 15 min', timeLeft: 'Time left', over: 'over', endsAt: 'finish at', elapsed: 'Time so far', timesUp: "Time's up!", timesUpHint: 'Press Finish when you are ready', noEnd: 'No finish time – set an alarm:', minShort: 'min', soundOn: 'Alarm sound on', soundOff: 'Alarm sound off', ownTT: 'Own timetable', ownTTon: 'Own timetable ✓', ownTTwarn: 'Hide this timetable? Its entries stay in the sheet.', myDay: 'My day',
     overWarn: 'Yellow card at 3 min over, red card at 15 min over', iDid: '＋ I did something', tickets: 'Tickets', cards: 'Cards',
     autoLiving: 'Living tasks count as done automatically.', auto: 'Auto', running: 'Running', upcoming: 'Upcoming', missed: 'Missed', done: 'Done', changed: 'Changed', cancelled: 'Cancelled', nowState: 'Now',
     planned: 'Planned', actual: 'Done', laneP: 'Plan', laneD: 'Done', result: 'Result',
@@ -1480,7 +1513,7 @@ const W = {
     emailNow: '📧 Email report now', emailWarn: 'Sending also deducts pending red cards.', copyText: '📋 Copy as text', copied: 'Copied ✓', sent: 'Report emailed ✓',
     notes: 'What they found and did', noteDone: 'What you found and did', notePh: 'e.g. learned 8 new words; the hard part was…', missedList: 'Missed',
     rewards: 'Rewards', redeem: 'Redeem', needMore: 'more needed', redeemed: 'Redeemed – a parent will give it to you', recentRewards: 'Recent rewards', manageRewards: 'Rewards list', addReward: '＋ Add reward', saveRewards: 'Save rewards', cost: 'Cost',
-    undo: '↩️ Undo', undone: 'Undone ✓', copyWeek: 'Copy previous week here', autoFill: 'Next week is filled from the template automatically when the weekly report is sent', version: 'Version', endT: 'Finish', endPlan: 'Plan end', endNext: 'Until next', endNone: 'No finish time', endClock: 'Pick a time…', endOther: 'Other…', endAt: 'Finish at', endTotal: 'total', endPast: 'This time has already passed', endBefore: 'The finish time must be after the start', endNoTix: 'Not enough tickets for that', endSet: 'Ends', endAdd: 'Set an end time', endSaved: 'End time saved', minsW: 'minutes', eachDay: 'Each day', eachTask: 'Each task · whole week', byTaskT: 'Each day and task', mBoth: 'Done / plan', weekCol: 'Week', totalT: 'Total', lessPlan: 'less than planned', toxicOver: 'Toxic over plan', nothingWord: 'nothing', nothingYet: 'Nothing planned or done yet.', exportHist: 'Export history to Excel', myPic: 'My picture', pickIcon: 'Choose an icon', uploadPhoto: 'Upload a photo', takePhoto: 'Take or choose a photo', removePhoto: 'Remove photo', photoBad: 'That photo could not be read – try another one', picSaved: 'Picture changed ✓', tapToGrant: 'Tap 🎟 to grant or deduct', usesTickets: 'Uses', moreLater: 'Need more time? Tap +1 🎟 while playing.', hide: 'Hide', show: 'Show', trends: 'Trends – last 8 weeks', trendsTable: 'Show as a table', hoursOf: 'hours', weekOf: 'Week of', skip: 'Skip', reflect: 'Well done! What did you find and do?', slots: 'Toxic slots', topTasks: 'Most time on',
+    undo: '↩️ Undo', undone: 'Undone ✓', copyWeek: 'Copy previous week here', autoFill: 'Next week is filled from the template automatically when the weekly report is sent', version: 'Version', eachDay: 'Each day', eachTask: 'Each task · whole week', byTaskT: 'Each day and task', mBoth: 'Done / plan', weekCol: 'Week', totalT: 'Total', lessPlan: 'less than planned', toxicOver: 'Toxic over plan', nothingWord: 'nothing', nothingYet: 'Nothing planned or done yet.', exportHist: 'Export history to Excel', myPic: 'My picture', pickIcon: 'Choose an icon', uploadPhoto: 'Upload a photo', takePhoto: 'Take or choose a photo', removePhoto: 'Remove photo', photoBad: 'That photo could not be read – try another one', picSaved: 'Picture changed ✓', tapToGrant: 'Tap 🎟 to grant or deduct', usesTickets: 'Uses', moreLater: 'Need more time? Tap +1 🎟 while playing.', hide: 'Hide', show: 'Show', trends: 'Trends – last 8 weeks', trendsTable: 'Show as a table', hoursOf: 'hours', weekOf: 'Week of', skip: 'Skip', reflect: 'Well done! What did you find and do?', slots: 'Toxic slots', topTasks: 'Most time on',
     addTarget: '＋ Add target', short: 'Short term', long: 'Long term', due: 'Due', daysLeft: 'days left', dueToday: 'Due today', overdue: 'Overdue', achieved: 'Achieved',
     kind: 'Type', count: 'Count (e.g. 10 spelling words)', hoursKind: 'Hours on a task', milestone: 'Milestone (done / not yet)', goal: 'Goal', progress: 'Progress', since: 'Count hours from', title: 'Target',
     events: 'Coming events · next 2 weeks', noEvents: 'No events in the next 2 weeks.', allDay: 'All day', refresh: 'Refresh', chooseCals: 'Choose calendars in Setup.',
@@ -1511,7 +1544,7 @@ const W = {
     startNow: '▶ 現在開始', startAt: '選擇開始時間…', start: '開始', finish: '■ 結束', finishNow: '■ 現在結束', finishAt: '選擇結束時間…',
     doElse: '↺ 改做另一個任務', didIt: '✓ 我已經做了', cancelTask: '✕ 取消這個任務', cancelRun: '✕ 取消（沒有做）',
     changeTask: '↺ 更改任務', moreTime: '+1 🎟（15 分鐘）', open: '打開 ↗', reason: '原因', optional: '可選',
-    now: '現在', next: '下一個', allDone: '今天全部完成 🎉', freeNow: '現在沒有計劃', started: '開始於', timeLeft: '剩餘時間', over: '超時', endsAt: '完成時間', elapsed: '已用時間', timesUp: '時間到！', timesUpHint: '準備好就按「完成」', noEnd: '沒有完成時間 – 設定鬧鐘：', minShort: '分鐘', soundOn: '鬧鐘聲音：開', soundOff: '鬧鐘聲音：關', ownTT: '自己的時間表', ownTTon: '自己的時間表 ✓', ownTTwarn: '隱藏這個時間表？紀錄會保留在試算表。', myDay: '我的一天',
+    now: '現在', next: '下一個', allDone: '今天全部完成 🎉', freeNow: '現在沒有計劃', started: '開始於', pause: '暫停', resume: '繼續', finished: '完成', editTime: '編輯時間', willFinish: '將會完成', finishW: '完成時間', nowW: '現在', pickDur: '或者選時長', durationW: '時長', finishAfter: '完成時間要在開始時間之後', startFuture: '開始時間不能在未來', lgRun: '進行中', lgOver: '超過計劃完成時間', lgNow: '現在', pausedW: '已暫停', soFar: '目前', perQuarter: '每 15 分鐘 1 🎟', timeLeft: '剩餘時間', over: '超時', endsAt: '完成時間', elapsed: '已用時間', timesUp: '時間到！', timesUpHint: '準備好就按「完成」', noEnd: '沒有完成時間 – 設定鬧鐘：', minShort: '分鐘', soundOn: '鬧鐘聲音：開', soundOff: '鬧鐘聲音：關', ownTT: '自己的時間表', ownTTon: '自己的時間表 ✓', ownTTwarn: '隱藏這個時間表？紀錄會保留在試算表。', myDay: '我的一天',
     overWarn: '超時 3 分鐘黃牌，15 分鐘紅牌', iDid: '＋ 我做了其他事', tickets: '票', cards: '牌',
     autoLiving: '生活類任務會自動當作完成。', auto: '自動', running: '進行中', upcoming: '未開始', missed: '錯過', done: '完成', changed: '改了任務', cancelled: '取消', nowState: '現在',
     planned: '計劃', actual: '實際', laneP: '計劃', laneD: '實際', result: '結果',
@@ -1525,7 +1558,7 @@ const W = {
     emailNow: '📧 立即寄出報告', emailWarn: '寄出時也會扣除待扣的紅牌。', copyText: '📋 複製文字', copied: '已複製 ✓', sent: '報告已寄出 ✓',
     notes: '發現和做了什麼', noteDone: '你發現了什麼、做了什麼', notePh: '例如：學了 8 個新字；最難的是…', missedList: '錯過',
     rewards: '獎勵', redeem: '兌換', needMore: '張不夠', redeemed: '已兌換 – 家長會給你', recentRewards: '最近兌換', manageRewards: '獎勵清單', addReward: '＋ 新增獎勵', saveRewards: '儲存獎勵', cost: '票數',
-    undo: '↩️ 還原', undone: '已還原 ✓', copyWeek: '複製上一週到這週', autoFill: '每週報告寄出時，會自動用範本填好下一週', version: '版本', endT: '完成時間', endPlan: '按計劃', endNext: '到下一項', endNone: '不設定', endClock: '指定時間…', endOther: '其他…', endAt: '完成於', endTotal: '共', endPast: '這個時間已經過了', endBefore: '完成時間要在開始時間之後', endNoTix: '票不夠', endSet: '結束於', endAdd: '設定結束時間', endSaved: '已儲存結束時間', minsW: '分鐘', eachDay: '每一天', eachTask: '每項任務 · 全週', byTaskT: '每天 × 每項任務', mBoth: '完成 / 計劃', weekCol: '全週', totalT: '合計', lessPlan: '比計劃少', toxicOver: '有毒類超出計劃', nothingWord: '沒有', nothingYet: '還沒有計劃或紀錄。', exportHist: '匯出歷史紀錄到 Excel', myPic: '我的頭像', pickIcon: '選一個圖示', uploadPhoto: '上傳相片', takePhoto: '拍照或選相片', removePhoto: '移除相片', photoBad: '這張相片讀不到，請換一張', picSaved: '頭像已更新 ✓', tapToGrant: '按 🎟 可發票或扣票', usesTickets: '使用', moreLater: '想玩久一點？進行中按 +1 🎟。', hide: '隱藏', show: '顯示', trends: '趨勢 – 最近 8 週', trendsTable: '以表格顯示', hoursOf: '小時', weekOf: '週', skip: '略過', reflect: '做得好！你發現了什麼、做了什麼？', slots: '有毒時段', topTasks: '最多時間',
+    undo: '↩️ 還原', undone: '已還原 ✓', copyWeek: '複製上一週到這週', autoFill: '每週報告寄出時，會自動用範本填好下一週', version: '版本', eachDay: '每一天', eachTask: '每項任務 · 全週', byTaskT: '每天 × 每項任務', mBoth: '完成 / 計劃', weekCol: '全週', totalT: '合計', lessPlan: '比計劃少', toxicOver: '有毒類超出計劃', nothingWord: '沒有', nothingYet: '還沒有計劃或紀錄。', exportHist: '匯出歷史紀錄到 Excel', myPic: '我的頭像', pickIcon: '選一個圖示', uploadPhoto: '上傳相片', takePhoto: '拍照或選相片', removePhoto: '移除相片', photoBad: '這張相片讀不到，請換一張', picSaved: '頭像已更新 ✓', tapToGrant: '按 🎟 可發票或扣票', usesTickets: '使用', moreLater: '想玩久一點？進行中按 +1 🎟。', hide: '隱藏', show: '顯示', trends: '趨勢 – 最近 8 週', trendsTable: '以表格顯示', hoursOf: '小時', weekOf: '週', skip: '略過', reflect: '做得好！你發現了什麼、做了什麼？', slots: '有毒時段', topTasks: '最多時間',
     addTarget: '＋ 新增目標', short: '短期', long: '長期', due: '到期', daysLeft: '天', dueToday: '今天到期', overdue: '已過期', achieved: '已達成',
     kind: '類型', count: '數量（例如 10 個生字）', hoursKind: '任務時數', milestone: '里程碑（達成 / 未達成）', goal: '目標值', progress: '進度', since: '時數由此日起計', title: '目標',
     events: '未來兩週的活動', noEvents: '未來兩週沒有活動。', allDay: '全日', refresh: '重新整理', chooseCals: '在「設定」選擇日曆。',
@@ -1601,10 +1634,9 @@ const Demo = (() => {
       try {
         if (T.natureOf(s, p.task) === 'Toxic') {
           T.housekeeping(s, at(sA));
-          const have = T.balance(s, p.kid);
-          if (have < 1 || x < 0.1) continue;
-          const nT = Math.min(have, Math.max(1, Math.floor(T.span(p.from, p.to) / 15)));
-          const st = T.exec(s, 'start', { kid: p.kid, task: p.task, planRef: p.ref, tickets: nT, at: p.from }, K, at(sA));
+          if (x < 0.1) continue;
+          const nT = Math.max(1, Math.floor(T.span(p.from, p.to) / 15));
+          const st = T.exec(s, 'start', { kid: p.kid, task: p.task, planRef: p.ref, at: p.from }, K, at(sA));
           const extra = x < 0.72 ? Math.round(rnd() * 2) : x < 0.93 ? 4 + Math.round(rnd() * 6) : 16 + Math.round(rnd() * 6);
           const end = sA + nT * 15 + extra;
           if (end <= nowA) T.exec(s, 'finish', { ref: st.ref, at: T.fromMin(end) }, K, at(end));
@@ -1924,7 +1956,7 @@ function pinSheet(after) {
     el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('cancel')), el('button', { class: 'btn pri', style: 'background:#0f766e', onclick: go }, t('unlock')))));
   setTimeout(() => inp.focus(), 60);
 }
-const APP_BUILD = '2026-11-27 09:53';
+const APP_BUILD = '2026-11-28 11:15';
 function deviceSheet() {
   const th = store.get('fp2-theme', 'auto');
   const box = el('div');
@@ -2031,13 +2063,12 @@ function laneItems(kid, date, compact) {
   });
   d.done.filter((w) => w.kid === kid && w.date === date && w.status !== 'Cancelled').forEach((w) => {
     const tk = T.taskOf(d, w.task), s = T.toMin(w.from);
-    const runningNow = w.status === 'Running';
-    let e = runningNow ? (date === n.date ? T.toMin(n.time) : s + 30) : s + T.span(w.from, w.to);
+    const runningNow = w.status === 'Running' || w.status === 'Paused';
+    let e = w.status === 'Paused' && w.pausedAt ? T.toMin(w.pausedAt) : runningNow ? (date === n.date ? T.toMin(n.time) : s + 30) : s + T.span(w.from, w.to);
     if (e < s) e = s + 5;
     let ovr = 0;
-    if (tk.nature === 'Toxic') ovr = Math.max(0, (e - s) - (+w.tickets || 0) * T.TICKET_MIN);
-    else if (w.planRef) { const p = T.byRef(d.plan, w.planRef); if (p) ovr = Math.max(0, e - (T.toMin(p.from) + T.span(p.from, p.to))); }
-    D.push({ s, e, living: tk.nature === 'Living' && !runningNow, cls: (runningNow ? 'run' : 'done') + (w.by === 'Auto' ? ' auto' : ''), color: T.NATURE_COLOR[tk.nature], emoji: tk.emoji, name: w.task, meta: w.from + '–' + (w.to || '…') + (w.card ? ' · ' + (w.card.startsWith('Red') ? '🟥' : '🟨') : ''), ovr: compact ? 0 : ovr, title: w.task, onclick: () => (runningNow ? runSheet(w) : doneSheet(w)) });
+    if (w.planRef) { const p = T.byRef(d.plan, w.planRef); if (p) ovr = Math.max(0, e - (T.toMin(p.from) + T.span(p.from, p.to))); }
+    D.push({ s, e, living: tk.nature === 'Living' && !runningNow, cls: (runningNow ? 'run' : 'done') + (w.by === 'Auto' ? ' auto' : ''), color: T.NATURE_COLOR[tk.nature], emoji: tk.emoji, name: w.task, meta: w.from + '–' + (w.to || '…') + (w.card ? ' · ' + (w.card.startsWith('Red') ? '🟥' : '🟨') : ''), ovr: compact ? 0 : ovr, title: w.task, onclick: () => (runningNow ? sessionSheet(w) : doneSheet(w)) });
   });
   return { P, D };
 }
@@ -2069,6 +2100,7 @@ function viewToday() {
   if (!db().plan.some((p) => p.date === d && kids.some((kk) => kk.name === p.kid))) add(card, el('div', { class: 'muted center small', style: 'padding:6px', text: t('noPlan') }));
   add(card, timetable({ lanes, squeeze: !!k }));
   add(wrap, card);
+  add(wrap, el('div', { class: 'lgx' }, el('span', null, el('i', { class: 'sw run' }), t('lgRun')), el('span', null, el('i', { class: 'sw ovr' }), t('lgOver')), el('span', null, el('i', { class: 'sw nowl' }), t('lgNow'))));
   add(wrap, el('div', { class: 'muted small center', text: t('tapHelp') }));
   if (isParent()) add(wrap, el('div', { class: 'row wrap noprint', style: 'margin-top:10px;justify-content:center' }, el('button', { class: 'btn sm', onclick: () => planEditSheet({ kid: S.v.settings.kids[0].name, date: d, from: '16:00', to: '16:30' }) }, t('addPlan')), ...kidsOnly().map((kk) => el('button', { class: 'btn sm', onclick: () => didSheet(kk) }, t('iDid') + ' · ' + kk.name))));
   if (selfAdult()) add(wrap, el('div', { class: 'row wrap noprint', style: 'margin-top:10px;justify-content:center' }, el('button', { class: 'btn sm', onclick: () => planEditSheet({ kid: k.name, date: d, from: n.time.slice(0, 3) + '00', to: T.fromMin(Math.min(1439, T.toMin(n.time.slice(0, 3) + '00') + 60)) }) }, t('addPlan'))));
@@ -2077,38 +2109,39 @@ function viewToday() {
 }
 function ticketStrip(kid) {
   const d = db(), bal = T.balance(d, kid.name);
-  const y = d.cards.filter((c) => c.kid === kid.name && c.color === 'Yellow' && c.status === 'Active').length;
-  const r = d.cards.filter((c) => c.kid === kid.name && c.color === 'Red' && c.status === 'Active').reduce((s, c) => s + (+c.count || 1), 0);
   const tix = isParent() ? el('button', { class: 'stat', style: 'border:0;cursor:pointer;' + (bal < 0 ? 'color:var(--bad)' : ''), title: t('grant'), onclick: () => ticketSheet(kid) }, '🎟 ' + bal + ' ±') : el('span', { class: 'stat', style: bal < 0 ? 'color:var(--bad)' : '', text: '🎟 ' + bal });
-  return el('div', { class: 'strip' }, tix, el('span', { class: 'stat', text: '🟨 ' + y }), el('span', { class: 'stat', text: '🟥 ' + r }));
+  return el('div', { class: 'strip' }, tix);
+}
+function soundBtn() {
+  return el('button', { class: 'btn', title: AL.on ? t('soundOn') : t('soundOff'), 'aria-label': AL.on ? t('soundOn') : t('soundOff'), onclick: () => { AL.on = !AL.on; store.set('fp2-sound', AL.on ? 'on' : 'off'); if (AL.on) beep3(1); render(); toast(AL.on ? '🔔 ' + t('soundOn') : '🔕 ' + t('soundOff')); } }, AL.on ? '🔔' : '🔕');
+}
+const openLink = (tk) => (tk.link ? el('a', { class: 'btn', href: T.safeUrl(tk.link), target: '_blank', rel: 'noopener' }, t('open')) : null);
+/* the three buttons of a session */
+function sessionBtns(w, big) {
+  const paused = w.status === 'Paused';
+  return [paused ? el('button', { class: 'btn' + (big ? ' w' : ' pri'), onclick: () => doAct('resume', w) }, '▶ ' + t('resume')) : el('button', { class: 'btn', onclick: () => doAct('pause', w) }, '⏸ ' + t('pause')),
+    el('button', { class: 'btn' + (big ? ' w' : ' pri'), onclick: () => doFinish(w) }, '✓ ' + t('finished'))];
 }
 function nowCard(k) {
-  const d = db(), n = now();
-  const run = T.running(d, k.name)[0];
+  const d = db(), n = now(), run = T.running(d, k.name)[0];
   const box = el('div', { class: 'now', style: `background:${k.color}` });
   if (run) {
-    const tk = T.taskOf(d, run.task), poison = tk.nature === 'Toxic' && !k.adult;
-    const el2 = el('div', { class: 'clock', 'data-run': run.ref }), due = timerDue(run);
-    add(box, [el('div', { class: 's', text: t('now') + ' · ' + nat(tk.nature) }), el('div', { class: 't', text: tk.emoji + ' ' + run.task }),
-      el('div', { class: 's', text: t('started') + ' ' + run.from + (due != null ? ' · ' + t('endsAt') + ' ' + T.fromMin(((due % 1440) + 1440) % 1440) : '') + (poison ? ' · ' + run.tickets + ' 🎟 = ' + run.tickets * 15 + ' min' : '') }), el2,
-      el('div', { class: 's small tup', 'data-tup': run.ref, hidden: true, text: t('timesUpHint') })]);
-    if (poison) add(box, el('div', { class: 's small', text: t('overWarn') }));
-    if (!poison) add(box, el('div', { class: 'alarmset' }, el('button', { class: 'btn sm', onclick: () => endSheet(run) }, '⏰ ' + (due != null ? t('endSet') + ' ' + T.fromMin(((due % 1440) + 1440) % 1440) : t('endAdd')))));
-    updateClock(el2, run, box);
-    add(box, el('div', { class: 'btns' },
-      el('button', { class: 'btn w', onclick: () => doFinish(run) }, t('finish')),
-      el('button', { class: 'btn', title: AL.on ? t('soundOn') : t('soundOff'), 'aria-label': AL.on ? t('soundOn') : t('soundOff'), onclick: () => { AL.on = !AL.on; store.set('fp2-sound', AL.on ? 'on' : 'off'); if (AL.on) beep3(1); render(); toast(AL.on ? '🔔 ' + t('soundOn') : '🔕 ' + t('soundOff')); } }, AL.on ? '🔔' : '🔕'),
-      poison ? el('button', { class: 'btn', onclick: () => act('extend', { ref: run.ref, tickets: 1 }).then(() => render()).catch((e) => toast(errMsg(e))) }, t('moreTime')) : null,
-      tk.link ? el('a', { class: 'btn', href: T.safeUrl(tk.link), target: '_blank', rel: 'noopener' }, t('open')) : null,
-      el('button', { class: 'btn', onclick: () => runSheet(run) }, '⋯')));
+    const tk = T.taskOf(d, run.task), paused = run.status === 'Paused', plan = run.planRef ? T.byRef(d.plan, run.planRef) : null;
+    const clock = el('div', { class: 'clock' + (paused ? ' paused' : ''), 'data-run': run.ref });
+    add(box, [el('div', { class: 's', text: (paused ? '⏸ ' + t('pausedW') : t('now')) + ' · ' + nat(tk.nature) }), el('div', { class: 't', text: tk.emoji + ' ' + run.task }),
+      el('div', { class: 's', text: t('started') + ' ' + run.from + (run.due ? ' · ' + t('willFinish') + ' ' + run.due : plan ? ' · ' + t('planned') + ' ' + plan.from + '–' + plan.to : '') }), clock,
+      tk.nature === 'Toxic' && !k.adult ? el('div', { class: 's small', 'data-tix': run.ref }) : null]);
+    updateClock(clock, run, box);
+    add(box, el('div', { class: 'btns' }, sessionBtns(run, true), soundBtn(), openLink(tk)));
+    add(box, el('div', { class: 'btns', style: 'margin-top:6px' }, el('button', { class: 'btn sm', style: 'background:rgba(255,255,255,.2);color:#fff;border-color:transparent', onclick: () => timeSheet({ w: run, plan }) }, '✏️ ' + t('editTime'))));
   } else {
     const today = d.plan.filter((p) => p.kid === k.name && p.date === n.date && T.natureOf(d, p.task) !== 'Living').sort(T.sortPlans);
     const next = today.find((p) => ['now', 'upcoming'].includes(T.planState(d, p, n).state)) || today.find((p) => T.planState(d, p, n).state === 'missed' && T.abs(p.date, p.to) > T.abs(n.date, n.time) - 60);
     if (next) {
       const tk = T.taskOf(d, next.task), st = T.planState(d, next, n);
       add(box, [el('div', { class: 's', text: (st.state === 'upcoming' ? t('next') : t('now')) + ' · ' + next.from + '–' + next.to }), el('div', { class: 't', text: tk.emoji + ' ' + next.task })]);
-      if (tk.nature === 'Toxic' && !k.adult) { const ss = T.slotState(d, next, n); add(box, el('div', { class: 's', text: ss.state === 'earned' ? '✅ ' + ss.n + ' 🎟 ' + t('earned') : ss.need.length ? t('poisonNeeds') + ' ' + ss.n + ' 🎟: ' + ss.need.map((q) => q.task).join(', ') : '' })); }
-      add(box, el('div', { class: 'btns' }, el('button', { class: 'btn w', onclick: () => startSheet(k, next.task, next) }, t('startNow')), tk.link ? el('a', { class: 'btn', href: T.safeUrl(tk.link), target: '_blank', rel: 'noopener' }, t('open')) : null, el('button', { class: 'btn', onclick: () => planSheet(next) }, '⋯')));
+      if (tk.nature === 'Toxic' && !k.adult) add(box, el('div', { class: 's small', text: '🎟 ' + t('perQuarter') }));
+      add(box, el('div', { class: 'btns' }, el('button', { class: 'btn w', onclick: () => startNow(k, next.task, next) }, '▶ ' + t('start')), openLink(tk)));
     } else {
       add(box, el('div', { class: 't', text: today.length ? t('allDone') : t('freeNow') }));
     }
@@ -2116,9 +2149,18 @@ function nowCard(k) {
   add(box, el('div', { style: 'margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center' }, k.adult ? null : ticketStrip(k), el('button', { class: 'btn sm', style: 'background:rgba(255,255,255,.2);color:#fff', onclick: () => didSheet(k) }, t('iDid'))));
   return box;
 }
+function startNow(k, task, plan) {
+  audioCtx();
+  const p = { kid: k.name, task, planRef: plan ? plan.ref : '' };
+  if (powers() && plan) p.date = plan.date;
+  return act('start', p).then(() => { closeSheet(); S.scrolled = false; render(); toast('▶ ' + task); }).catch((x) => toast(errMsg(x)));
+}
+function doAct(action, w) {
+  if (action === 'resume') audioCtx();
+  return act(action, { ref: w.ref }).then(() => { closeSheet(); render(); toast((action === 'pause' ? '⏸ ' : '▶ ') + w.task); }).catch((x) => toast(errMsg(x)));
+}
 /* ---------- live timer + 3-second alarm ---------- */
 const AL = { ctx: null, on: store.get('fp2-sound', 'on') !== 'off', fired: store.get('fp2-alarmed', {}) || {} };
-S.timers = store.get('fp2-timers', {}) || {};
 function audioCtx() {
   const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
   try { if (!AL.ctx) AL.ctx = new C(); if (AL.ctx.state === 'suspended') AL.ctx.resume(); } catch (e) { return null; }
@@ -2141,21 +2183,22 @@ function nowSec() { // device clock (for the seconds), unless it disagrees with 
   const sv = T.abs(S.v.now.date, S.v.now.time) * 60 + Math.floor((Date.now() - S.loadedAt) / 1000);
   return Math.abs(dev - sv) > 120 ? sv : dev;
 }
-function timerDue(w) { // when this session should finish (absolute minutes), or null when nothing was set
-  const d = db(), k = kidObj(w.kid);
-  if (w.due) return T.dueEnd(d, w);
-  if (T.natureOf(d, w.task) === 'Toxic' && !(k && k.adult)) return T.dueEnd(d, w);
-  if (w.planRef && d.plan.some((p) => p.ref === w.planRef)) return T.dueEnd(d, w);
-  return null;
+function timerDue(w) { // "will finish", else the planned end (for the alarm), or null
+  if (w.due && T.isTime(w.due)) return T.abs(w.date, w.due);
+  const p = w.planRef ? T.byRef(db().plan, w.planRef) : null;
+  return p ? T.abs(p.date, p.to) : null;
 }
 function clockText(sec) { sec = Math.max(0, Math.floor(sec)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return (h ? h + ':' + T.pad(m) : String(m)) + ':' + T.pad(x); }
 function updateClock(node, run, box) {
-  const k = kidObj(run.kid), due = timerDue(run), ns = nowSec(), tox = T.natureOf(db(), run.task) === 'Toxic' && !(k && k.adult);
-  if (due == null) { node.textContent = '⏱ ' + clockText(ns - T.abs(run.date, run.from) * 60); if (box) box.classList.remove('over', 'due'); return; }
-  const left = due * 60 - ns, om = Math.floor(-left / 60);
-  node.textContent = left > 0 ? '⏳ ' + clockText(left) : '⏰ +' + clockText(-left) + (tox ? (om >= 15 ? ' 🟥' : om >= 3 ? ' 🟨' : '') : '');
-  node.classList.toggle('late', left <= 0);
-  if (box) { box.classList.toggle('over', tox && left < 0); box.classList.toggle('due', !tox && left <= 0); const tu = box.querySelector('[data-tup]'); if (tu) tu.hidden = left > 0; }
+  const paused = run.status === 'Paused', end = paused && run.pausedAt ? T.abs(run.date, run.pausedAt) * 60 : nowSec();
+  const sec = end - T.abs(run.date, run.from) * 60 - (+run.pauseMin || 0) * 60, due = timerDue(run);
+  const late = !paused && due != null && nowSec() >= due * 60;
+  node.textContent = (paused ? '⏸ ' : '⏱ ') + clockText(sec) + (late ? ' ⏰' : '');
+  if (box) {
+    box.classList.toggle('due', late);
+    const tx = box.querySelector('[data-tix]');
+    if (tx) tx.textContent = '🎟 −' + Math.max(1, Math.ceil(sec / 60 / 15)) + ' ' + t('soFar') + ' · ' + t('perQuarter');
+  }
 }
 function ring(w) {
   if (AL.on) beep3();
@@ -2167,6 +2210,7 @@ function checkAlarms() { // only on the screen of the person doing the task
   const k = curKid(); if (!S.v || !k || (k.adult && !S.parent)) return;
   const ns = nowSec();
   T.running(db(), k.name).forEach((w) => {
+    if (w.status !== 'Running') return;
     const due = timerDue(w); if (due == null) return;
     const key = w.ref + '@' + due, left = due * 60 - ns;
     if (left > 0 || AL.fired[key]) return;
@@ -2179,7 +2223,7 @@ function checkAlarms() { // only on the screen of the person doing the task
 let WL = null, wlBusy = false;
 function wakeSync() { // keep the screen on while a timer is running, so the alarm can sound
   if (!navigator.wakeLock || wlBusy) return;
-  const k = curKid(), need = !!(S.v && k && document.visibilityState === 'visible' && T.running(db(), k.name).length);
+  const k = curKid(), need = !!(S.v && k && document.visibilityState === 'visible' && T.running(db(), k.name).some((w) => w.status === 'Running'));
   if (need && !WL) { wlBusy = true; navigator.wakeLock.request('screen').then((l) => { WL = l; l.addEventListener('release', () => { WL = null; }); }).catch(() => {}).finally(() => { wlBusy = false; }); }
   if (!need && WL) { WL.release().catch(() => {}); WL = null; }
 }
@@ -2209,30 +2253,26 @@ function stateLabel(st) { return { upcoming: t('upcoming'), now: t('nowState'), 
 function sheetHead(task, sub) { const tk = T.taskOf(db(), task); return [el('div', { class: 'stitle', text: tk.emoji + ' ' + task }), el('div', { class: 'row wrap', style: 'margin-top:4px' }, el('span', { class: 'pill', style: `background:${tint(T.NATURE_COLOR[tk.nature], .15)};color:${T.NATURE_COLOR[tk.nature]}`, text: nat(tk.nature) }), el('span', { class: 'muted small', text: sub }))]; }
 function canAct(kidName, date) { const n = now(); return powers() || (S.who === kidName && date >= T.addDays(n.date, -1) && date <= n.date); }
 function planSheet(p) {
-  const d = db(), n = now(), st = T.planState(d, p, n), tk = T.taskOf(d, p.task), box = el('div');
+  const d = db(), n = now(), st = T.planState(d, p, n), tk = T.taskOf(d, p.task), box = el('div'), k = kidObj(p.kid);
   add(box, sheetHead(p.task, p.kid + ' · ' + dlong(p.date) + ' · ' + p.from + '–' + p.to + ' · ' + stateLabel(st.state)));
-  add(box, el('div', { class: 'muted small', style: 'margin-top:4px', text: 'Ref ' + p.ref + ' · ' + p.by + (p.made ? ' · ' + t('createdAt') + ' ' + p.made : '') + (p.note ? ' · ' + p.note : '') }));
+  if (powers()) add(box, el('div', { class: 'muted small', style: 'margin-top:4px', text: 'Ref ' + p.ref + ' · ' + p.by + (p.made ? ' · ' + t('createdAt') + ' ' + p.made : '') + (p.note ? ' · ' + p.note : '') }));
   const A = el('div', { class: 'acts' });
-  if (st.w && st.state !== 'cancelled') {
-    add(box, el('div', { class: 'card', style: 'margin-top:10px;padding:10px' }, el('div', { class: 'b', text: t('actual') + ': ' + st.w.task + ' ' + st.w.from + '–' + (st.w.to || '…') }), el('div', { class: 'muted small', text: t('result') + ': ' + (st.w.result || '') + (st.w.card ? ' · ' + st.w.card : '') })));
-    add(A, el('button', { class: 'btn', onclick: () => (st.w.status === 'Running' ? runSheet(st.w) : doneSheet(st.w)) }, t('edit') + ' →'));
+  const w = st.w;
+  if (w && st.state !== 'cancelled') {
+    add(box, el('div', { class: 'card', style: 'margin-top:10px;padding:10px' }, el('div', { class: 'b', text: t('actual') + ': ' + w.task + ' ' + w.from + '–' + (w.to || '…') }), el('div', { class: 'muted small', text: t('result') + ': ' + (w.result || '') + (w.card ? ' · ' + w.card : '') })));
+    const own = canAct(w.kid, w.date), toxKid = T.natureOf(d, w.task) === 'Toxic' && !k.adult;
+    if ((w.status === 'Running' || w.status === 'Paused') && own) add(A, [sessionBtns(w), editTimeBtn({ w, plan: p })]);
+    else if (w.status === 'Done' && own && (powers() || !toxKid)) add(A, editTimeBtn({ w, plan: p }));
+    if (powers()) add(A, el('button', { class: 'btn', onclick: () => (w.status === 'Running' || w.status === 'Paused' ? sessionSheet(w) : doneSheet(w)) }, t('edit') + ' →'));
   } else if (st.state === 'cancelled') {
-    add(box, el('div', { class: 'muted', style: 'margin-top:8px', text: t('cancelled') + (st.w.note ? ': ' + st.w.note : '') }));
-    if (powers()) add(A, el('button', { class: 'btn bad', onclick: () => act('delDone', { ref: st.w.ref }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e))) }, t('del') + ' (' + t('cancelled') + ')'));
-  } else if (canAct(p.kid, p.date) && (powers() || p.date === n.date)) {
-    if (tk.nature === 'Living') add(box, el('p', { class: 'muted small', text: t('autoLiving') }));
-    const k = kidObj(p.kid);
-    if (tk.nature === 'Toxic') {
-      const ss = T.slotState(d, p, n);
-      add(box, el('div', { class: 'card', style: 'margin-top:10px;padding:10px' }, ss.state === 'earned' ? '✅ ' + ss.n + ' 🎟 ' + t('earned') : ss.need.length ? t('poisonNeeds') + ' ' + ss.n + ' 🎟: ' + ss.need.map((q) => q.task).join(', ') : '', el('div', { class: 'small muted', text: t('ticketsHave') + ' ' + T.balance(d, p.kid) + ' 🎟' })));
-    }
-    add(A, [el('button', { class: 'btn pri', style: `background:${k.color}`, onclick: () => startSheet(k, p.task, p) }, t('startNow') + ' / ' + t('startAt')),
-      tk.link ? el('a', { class: 'btn', href: T.safeUrl(tk.link), target: '_blank', rel: 'noopener' }, t('open')) : null,
-      el('button', { class: 'btn', onclick: () => taskPicker(p.task, (task) => startSheet(k, task, p), tk.nature === 'Toxic' || powers()) }, t('doElse')),
-      tk.nature !== 'Toxic' ? el('button', { class: 'btn', onclick: () => didSheet(k, p) }, t('didIt')) : null,
-      tk.nature !== 'Living' || powers() ? el('button', { class: 'btn bad', onclick: () => cancelSheet(p) }, t('cancelTask')) : null]);
+    add(box, el('div', { class: 'muted', style: 'margin-top:8px', text: t('cancelled') + (w.note ? ': ' + w.note : '') }));
+    if (powers()) add(A, el('button', { class: 'btn bad', onclick: () => act('delDone', { ref: w.ref }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e))) }, t('del') + ' (' + t('cancelled') + ')'));
   } else if (tk.nature === 'Living') {
-    add(box, el('p', { class: 'muted', text: t('autoLiving') }));
+    add(box, el('p', { class: 'muted small', text: t('autoLiving') }));
+  } else if (canAct(p.kid, p.date) && (powers() || p.date === n.date)) {
+    if (tk.nature === 'Toxic' && !k.adult) add(box, el('div', { class: 'small muted', style: 'margin-top:8px', text: '🎟 ' + t('perQuarter') + ' · ' + t('ticketsHave') + ' ' + T.balance(d, p.kid) + ' 🎟' }));
+    add(A, [el('button', { class: 'btn pri', style: `background:${k.color}`, onclick: () => startNow(k, p.task, p) }, '▶ ' + t('start')), editTimeBtn({ kid: p.kid, task: p.task, date: p.date, plan: p }), openLink(tk)]);
+    if (powers()) add(A, [el('button', { class: 'btn', onclick: () => didSheet(k, p) }, t('didIt')), el('button', { class: 'btn bad', onclick: () => cancelSheet(p) }, t('cancelTask'))]);
   }
   if (powers()) add(A, el('div', { class: 'grid2' }, el('button', { class: 'btn', onclick: () => planEditSheet(p) }, t('editPlan')), el('button', { class: 'btn bad', onclick: () => twoTap('dp' + p.ref, () => act('delPlan', { ref: p.ref }).then(() => { closeSheet(); render(); toast(t('removed')); }).catch((e) => toast(errMsg(e)))) }, t('deletePlan'))));
   add(box, A);
@@ -2243,7 +2283,7 @@ function slotWarn(table, kid, date, from, to, exclude) {
   if (!T.isTime(from) || !T.isTime(to) || from === to || !kid || !T.isDate(date)) return [];
   const d = db(), ns = T.abs(date, from), ne = ns + T.span(from, to), out = [];
   (table === 'plan' ? d.plan : d.done).forEach((o) => {
-    if (o.ref === exclude || o.kid !== kid || o.date !== date || !o.from || !o.to || o.status === 'Cancelled' || o.status === 'Running') return;
+    if (o.ref === exclude || o.kid !== kid || o.date !== date || !o.from || !o.to || o.status === 'Cancelled' || o.status === 'Running' || o.status === 'Paused') return;
     const os = T.abs(o.date, o.from), oe = os + T.span(o.from, o.to);
     if (!(os < ne && ns < oe)) return;
     const nm = T.taskOf(d, o.task).emoji + ' ' + o.task + ' ' + o.from + '–' + o.to;
@@ -2255,7 +2295,7 @@ function slotWarn(table, kid, date, from, to, exclude) {
   });
   if (table === 'done') {
     const n = now(), nowA = T.abs(n.date, n.time);
-    d.done.filter((w) => w.status === 'Running' && w.kid === kid && w.ref !== exclude).forEach((w) => { if (T.abs(w.date, w.from) < ne && ns < nowA) out.push({ bad: true, text: '⛔ ' + w.task + ' ' + t('stillRunning') }); });
+    d.done.filter((w) => (w.status === 'Running' || w.status === 'Paused') && w.kid === kid && w.ref !== exclude).forEach((w) => { if (T.abs(w.date, w.from) < ne && ns < nowA) out.push({ bad: true, text: '⛔ ' + w.task + ' ' + t('stillRunning') }); });
   }
   return out;
 }
@@ -2266,115 +2306,64 @@ function warnBox() {
 }
 function savedToast(d) { const c = d && d.result && d.result.changed; toast(c ? '✂️ ' + c + ' ' + (LANG === 'en' && c === 1 ? 'older entry changed – see History' : t('olderChanged')) : t('saved')); }
 function timeField(val) { return el('input', { type: 'time', value: val, step: '60' }); }
-/* finish-time picker: by plan / next task (selection), by length, or by a clock time */
-function endPicker(o) {
-  // o: { start: () => 'HH:MM', plan, next: {from, task}, toxic, bal, current }
-  const wrap = el('div'), sum = el('div', { class: 'small', style: 'margin-top:6px' }), err = el('div', { class: 'err', hidden: true });
-  const other = el('input', { type: 'number', min: '1', max: '600', step: '5', inputmode: 'numeric', placeholder: t('minsW'), style: 'width:110px', hidden: true });
-  const clock = timeField(o.current || (o.plan ? o.plan.to : ''));
-  clock.hidden = true;
-  const st = () => T.toMin(o.start());
-  const planOk = () => o.plan && T.toMin(o.plan.to) > st();
-  const nextOk = () => o.next && T.toMin(o.next.from) > st() && !(o.plan && o.plan.to === o.next.from);
-  const durs = o.toxic ? [1, 2, 3, 4, 5, 6, 8].filter((n) => n <= Math.max(1, o.bal)).map((n) => n * 15) : [10, 15, 20, 30, 45, 60, 90, 120];
-  let mode, dur = 0;
-  if (o.current) { mode = 'clock'; clock.value = o.current; clock.hidden = false; }
-  else if (o.toxic) { mode = 'dur'; dur = o.plan ? Math.max(15, Math.min(o.bal, Math.max(1, Math.floor(T.span(o.plan.from, o.plan.to) / 15))) * 15) : 15; }
-  else if (planOk()) mode = 'plan';
-  else mode = 'none';
-  const value = () => {
-    const s0 = st();
-    if (mode === 'plan') return planOk() ? o.plan.to : '';
-    if (mode === 'next') return nextOk() ? o.next.from : '';
-    if (mode === 'dur' || mode === 'other') { const m = mode === 'other' ? Math.round(+other.value || 0) : dur; return m > 0 ? T.fromMin(Math.min(1439, s0 + m)) : ''; }
-    if (mode === 'clock') return clock.value || '';
-    return '';
+/* ✏️ Edit time: start, will finish (or finish), or a duration – for a task not started yet, a running one, or a finished one */
+function timeSheet(o) {
+  const d = db(), n = now(), w = o.w || null, plan = o.plan || null, kid = w ? w.kid : o.kid, task = w ? w.task : o.task, date = w ? w.date : o.date || n.date;
+  const k = kidObj(kid), today = date === n.date, done = w && w.status === 'Done', box = el('div');
+  const startV = w ? w.from : plan && (!today || T.toMin(plan.from) <= T.toMin(n.time)) ? plan.from : n.time;
+  const endV = w ? (done ? w.to : w.due || (plan ? plan.to : '')) : plan ? plan.to : '';
+  const f = timeField(startV), to = timeField(endV), dur = el('div', { class: 'small muted', style: 'margin-top:8px' }), e = el('div', { class: 'err', hidden: true });
+  if (w && !done && T.natureOf(d, task) === 'Toxic' && !powers() && !(k && k.adult)) f.disabled = true; // only a parent moves the start of gaming
+  const upd = () => { const a = T.toMin(f.value), b = T.toMin(to.value); dur.textContent = T.isTime(f.value) && T.isTime(to.value) && b > a ? t('durationW') + ' ' + T.hm(b - a) : ''; e.hidden = true; };
+  const nowBtn = (inp) => el('button', { class: 'btn sm', disabled: inp.disabled ? true : null, onclick: () => { inp.value = now().time; upd(); } }, t('nowW'));
+  const chips = el('div', { class: 'opts' });
+  [15, 30, 45, 60, 90].forEach((m) => add(chips, el('button', { class: 'opt', onclick: () => { if (!T.isTime(f.value)) f.value = now().time; to.value = T.fromMin(Math.min(1439, T.toMin(f.value) + m)); upd(); } }, m < 60 ? m + "'" : m === 60 ? '1h' : '1h30')));
+  [f, to].forEach((x) => { x.addEventListener('input', upd); x.addEventListener('change', upd); });
+  add(box, [el('div', { class: 'small b', style: 'color:var(--muted);margin-bottom:4px', text: '✏️ ' + t('editTime') }), sheetHead(task, (k ? k.emoji + ' ' + k.name : kid) + (plan ? ' · ' + t('planned') + ' ' + plan.from + '–' + plan.to : '')),
+    el('label', { class: 'f', text: t('start') }), el('div', { class: 'row', style: 'gap:8px' }, f, nowBtn(f)),
+    el('label', { class: 'f', text: done ? t('finishW') : t('willFinish') }), el('div', { class: 'row', style: 'gap:8px' }, to, nowBtn(to)),
+    el('label', { class: 'f', text: t('pickDur') }), chips, dur, e]);
+  const fail = (m) => { e.hidden = false; e.textContent = m; };
+  const save = () => {
+    const s0 = f.value, e0 = to.value, nm = T.toMin(now().time);
+    if (!T.isTime(s0)) return fail(t('start') + ' ?');
+    if (e0 && T.toMin(e0) <= T.toMin(s0)) return fail(t('finishAfter'));
+    const past = !!e0 && (!today || T.toMin(e0) <= nm);
+    let call;
+    if (!w) {
+      if (past) call = act('addDone', { kid, task, date, from: s0, to: e0, planRef: plan ? plan.ref : '' });
+      else {
+        if (today && T.toMin(s0) > nm) return fail(t('startFuture'));
+        audioCtx();
+        const p = { kid, task, planRef: plan ? plan.ref : '', at: s0, due: e0 || '' };
+        if (powers()) p.date = date;
+        call = act('start', p);
+      }
+    } else if (done) call = act('editDone', { ref: w.ref, from: s0, to: e0 });
+    else call = act('editRun', past ? { ref: w.ref, from: s0, to: e0 } : { ref: w.ref, from: s0, due: e0 || '' });
+    call.then((r) => { closeSheet(); render(); savedToast(r); }).catch((x) => fail(errMsg(x)));
   };
-  const check = () => { // returns an error text or ''
-    const v = value();
-    if (!v) return mode === 'none' || !o.toxic ? '' : t('endBefore');
-    if (T.toMin(v) <= st()) return t('endBefore');
-    if (o.toxic && Math.ceil((T.toMin(v) - st()) / 15) > o.bal) return t('endNoTix');
-    return '';
-  };
-  const draw = () => {
-    wrap.innerHTML = '';
-    const s0 = st(), chip = (m, label, on, fn) => el('button', { class: 'opt' + (on ? ' on' : ''), onclick: () => { mode = m; fn && fn(); other.hidden = mode !== 'other'; clock.hidden = mode !== 'clock'; draw(); if (mode === 'other') other.focus(); } }, label);
-    const sel = el('div', { class: 'opts' });
-    if (planOk()) add(sel, chip('plan', '📋 ' + t('endPlan') + ' ' + o.plan.to, mode === 'plan'));
-    if (nextOk()) add(sel, chip('next', '⏭ ' + t('endNext') + ' ' + o.next.from + ' · ' + o.next.task, mode === 'next'));
-    if (!o.toxic) add(sel, chip('none', t('endNone'), mode === 'none'));
-    const ds = el('div', { class: 'opts', style: 'margin-top:6px' });
-    durs.forEach((m) => add(ds, chip('dur', (m >= 60 && m % 60 === 0 ? m / 60 + 'h' : m >= 60 ? Math.floor(m / 60) + 'h' + (m % 60) : m + "'") + (o.toxic ? ' · ' + m / 15 + '🎟' : ''), mode === 'dur' && dur === m, () => { dur = m; })));
-    if (!o.toxic) add(ds, chip('other', t('endOther'), mode === 'other'));
-    add(ds, chip('clock', '🕒 ' + t('endClock'), mode === 'clock'));
-    add(wrap, [el('label', { class: 'f', text: t('endT') }), sel, ds, el('div', { class: 'row', style: 'gap:8px;margin-top:6px' }, other, clock), sum, err]);
-    const v = value(), e = check();
-    sum.textContent = v ? '⏰ ' + t('endAt') + ' ' + v + (T.toMin(v) > s0 ? ' · ' + t('endTotal') + ' ' + hmc(T.toMin(v) - s0) : '') + (o.toxic && !e ? ' · ' + Math.ceil((T.toMin(v) - s0) / 15) + ' 🎟' : '') : '⏱ ' + t('endNone');
-    const nm = T.toMin(now().time);
-    if (v && !e && T.toMin(v) <= nm && o.start() <= now().time) sum.textContent += ' · ⚠️ ' + t('endPast');
-    err.hidden = !e; err.textContent = e;
-  };
-  other.addEventListener('input', draw); clock.addEventListener('input', draw); clock.addEventListener('change', draw);
-  draw();
-  return { el: wrap, value, check, redraw: draw };
-}
-function nextPlanAfter(kid, date, fromHM, exceptRef) {
-  const s = T.toMin(fromHM);
-  return db().plan.filter((p) => p.kid === kid && p.date === date && p.ref !== exceptRef && T.toMin(p.from) > s).sort((a, b) => T.toMin(a.from) - T.toMin(b.from))[0] || null;
-}
-function endSheet(w) {
-  const k = kidObj(w.kid), plan = w.planRef ? db().plan.find((p) => p.ref === w.planRef) : null;
-  const nx = nextPlanAfter(w.kid, w.date, now().time, plan ? plan.ref : '');
-  const pk = endPicker({ start: () => w.from, plan, next: nx ? { from: nx.from, task: nx.task } : null, toxic: false, current: w.due || '' });
-  const box = el('div', null, sheetHead(w.task, (k ? k.emoji + ' ' + k.name + ' · ' : '') + t('started') + ' ' + w.from), pk.el);
-  add(box, el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('cancel')), el('button', { class: 'btn pri', style: k ? `background:${k.color}` : '', onclick: () => {
-    if (pk.check()) return pk.redraw();
-    audioCtx();
-    act('setDue', { ref: w.ref, due: pk.value() }).then(() => { closeSheet(); render(); toast('⏰ ' + t('endSaved')); }).catch((x) => toast(errMsg(x)));
-  } }, t('save'))));
+  add(box, el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('cancel')), el('button', { class: 'btn pri', style: k ? `background:${k.color}` : '', onclick: save }, t('save'))));
+  upd();
   openSheet(box);
 }
-function startSheet(k, task, plan) {
-  const d = db(), n = now(), tk = T.taskOf(d, task), poison = tk.nature === 'Toxic' && !k.adult, box = el('div');
-  add(box, sheetHead(task, k.emoji + ' ' + k.name + (plan ? ' · ' + t('planned') + ' ' + plan.from + '–' + plan.to : '')));
-  let when = 'now';
-  const tf = timeField(plan && T.toMin(plan.from) < T.toMin(n.time) && plan.date === n.date ? plan.from : n.time);
-  tf.hidden = true;
-  const wo = el('div', { class: 'opts' });
-  let pkRef = null;
-  const drawW = () => { wo.innerHTML = ''; [['now', t('now')], ['at', t('startAt')]].forEach(([v, l]) => add(wo, el('button', { class: 'opt' + (when === v ? ' on' : ''), onclick: () => { when = v; tf.hidden = v !== 'at'; drawW(); if (pkRef) pkRef(); } }, l))); };
-  drawW();
-  add(box, [el('label', { class: 'f', text: t('start') }), wo, tf]);
-  const bal = T.balance(d, k.name);
-  const startHM = () => (when === 'at' && tf.value ? tf.value : now().time);
-  const nx = nextPlanAfter(k.name, plan && powers() ? plan.date : n.date, startHM(), plan ? plan.ref : '');
-  const pk = endPicker({ start: startHM, plan, next: nx ? { from: nx.from, task: nx.task } : null, toxic: poison, bal });
-  tf.addEventListener('input', pk.redraw); tf.addEventListener('change', pk.redraw); pkRef = pk.redraw;
-  add(box, pk.el);
-  if (poison) add(box, el('div', { class: 'small muted', style: 'margin-top:6px', text: (bal < 1 ? '🎟 0 – ' + t('noTickets') : t('ticketsHave') + ' ' + bal + ' 🎟') + ' · ' + t('overWarn') }));
-  const e = el('div', { class: 'err', hidden: true });
-  const go = (finishRunning) => {
-    const pe = pk.check();
-    if (pe) { pk.redraw(); return; }
-    const due = pk.value();
-    const p = { kid: k.name, task, planRef: plan ? plan.ref : '', due, tickets: due ? Math.ceil((T.toMin(due) - T.toMin(startHM())) / 15) : 1, finishRunning: !!finishRunning };
-    if (when === 'at') p.at = tf.value;
-    if (powers() && plan) p.date = plan.date;
-    audioCtx();
-    act('start', p).then(() => { closeSheet(); S.scrolled = false; render(); toast('▶ ' + task); }).catch((x) => {
-      const m = x.message || '';
-      if (m.startsWith('RUNNING:')) { openSheet(el('div', null, el('div', { class: 'stitle', text: t('stillDoing') + ' ' + m.slice(8) }), el('p', { class: 'muted', text: t('finishAndStart') + ' ' + task + '?' }), el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('cancel')), el('button', { class: 'btn pri', style: `background:${k.color}`, onclick: () => go(true) }, t('yes'))))); return; }
-      e.hidden = false; e.textContent = errMsg(x);
-    });
-  };
-  add(box, [e, el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('cancel')), el('button', { class: 'btn pri', style: `background:${k.color}`, disabled: poison && bal < 1 ? true : null, onclick: () => go(false) }, poison && bal < 1 ? t('noTickets') : t('start')))]);
+const editTimeBtn = (o) => el('button', { class: 'btn', onclick: () => timeSheet(o) }, '✏️ ' + t('editTime'));
+function sessionSheet(w) {
+  const d = db(), tk = T.taskOf(d, w.task), box = el('div');
+  add(box, sheetHead(w.task, w.kid + ' · ' + t('started') + ' ' + w.from));
+  const clock = el('div', { class: 'cnt', style: 'margin-top:8px', 'data-run': w.ref }); updateClock(clock, w);
+  add(box, clock);
+  const A = el('div', { class: 'acts' });
+  if (canAct(w.kid, w.date)) add(A, [sessionBtns(w), editTimeBtn({ w, plan: w.planRef ? T.byRef(d.plan, w.planRef) : null }), openLink(tk)]);
+  if (powers()) add(A, el('button', { class: 'btn bad', onclick: () => twoTap('cr' + w.ref, () => act('cancel', { ref: w.ref }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e)))) }, t('cancelRun')));
+  add(box, [A, el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('close')))]);
   openSheet(box);
 }
 function doFinish(run) {
   act('finish', { ref: run.ref }).then((r) => {
-    render(); toast(r.result.card ? (r.result.card.startsWith('Red') ? '🟥 ' : '🟨 ') + r.result.card : r.result.changed ? '✓ ' + run.task + ' · ✂️ ' + r.result.changed : '✓ ' + run.task);
+    closeSheet(); render();
     const nn = T.natureOf(db(), run.task), w = S.v.done.find((x) => x.ref === run.ref);
+    toast('✓ ' + run.task + (nn === 'Toxic' && w && +w.tickets ? ' · −' + w.tickets + ' 🎟' : '') + (r.result.changed ? ' · ✂️ ' + r.result.changed : ''));
     if (w && (nn === 'Academic' || nn === 'Development')) reflectSheet(w);
   }).catch((e) => toast(errMsg(e)));
 }
@@ -2384,23 +2373,6 @@ function reflectSheet(w) {
     el('label', { class: 'f', text: t('noteDone') }), ta,
     el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('skip')), el('button', { class: 'btn pri', style: `background:${k ? k.color : '#0f766e'}`, onclick: () => { if (!ta.value.trim()) { closeSheet(); return; } act('editDone', { ref: w.ref, note: ta.value.trim() }).then(() => { closeSheet(); render(); toast(t('saved')); }).catch((e) => toast(errMsg(e))); } }, t('save')))));
   setTimeout(() => ta.focus(), 80);
-}
-function runSheet(w) {
-  const d = db(), tk = T.taskOf(d, w.task), poison = tk.nature === 'Toxic' && !T.isAdult(d, w.kid), box = el('div');
-  add(box, sheetHead(w.task, w.kid + ' · ' + t('started') + ' ' + w.from + (poison ? ' · ' + w.tickets + ' 🎟' : '')));
-  const clock = el('div', { class: 'cnt', style: 'margin-top:8px' }); updateClock(clock, w);
-  add(box, clock);
-  if (!canAct(w.kid, w.date)) { add(box, el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('close')))); openSheet(box); return; }
-  const tf = timeField(now().time); tf.hidden = true;
-  const k = kidObj(w.kid);
-  add(box, el('div', { class: 'acts' },
-    el('button', { class: 'btn pri', style: `background:${k.color}`, onclick: () => { closeSheet(); doFinish(w); } }, t('finishNow')),
-    el('button', { class: 'btn', onclick: () => { if (tf.hidden) { tf.hidden = false; tf.focus(); return; } act('finish', { ref: w.ref, at: tf.value }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e))); } }, t('finishAt')), tf,
-    poison ? el('button', { class: 'btn', onclick: () => act('extend', { ref: w.ref, tickets: 1 }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e))) }, t('moreTime')) : null,
-    !poison || powers() ? el('button', { class: 'btn', onclick: () => taskPicker(w.task, (task) => act('change', { ref: w.ref, task }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e))), powers()) }, t('changeTask')) : null,
-    el('button', { class: 'btn bad', onclick: () => twoTap('cr' + w.ref, () => act('cancel', { ref: w.ref }).then(() => { closeSheet(); render(); }).catch((e) => toast(errMsg(e)))) }, t('cancelRun'))));
-  add(box, el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('close'))));
-  openSheet(box);
 }
 function doneSheet(w) {
   const d = db(), tk = T.taskOf(d, w.task), poison = tk.nature === 'Toxic', box = el('div'), n = now();
@@ -2447,13 +2419,10 @@ function didSheet(k, plan, presetDate) {
   const d = db(), n = now(), box = el('div');
   let task = plan ? plan.task : null, date = plan ? plan.date : (presetDate || n.date);
   const kidSel = isParent() && !plan ? kidSelect(k.name) : null;
-  const tix = el('input', { type: 'number', min: '0', step: '1', value: '' });
-  const tixWrap = el('div', { hidden: true }, el('label', { class: 'f', text: t('ticketsUsed') + ' (1 = 15 min)' }), tix);
-  const syncTix = () => { const tox = task && T.natureOf(d, task) === 'Toxic' && isParent() && !T.isAdult(d, kidSel ? kidSel.value : k.name); tixWrap.hidden = !tox; if (tox && tix.value === '') tix.value = String(Math.max(1, Math.ceil(T.span(f.value, to.value) / 15))); };
   const f = timeField(plan ? plan.from : T.fromMin(Math.max(0, T.toMin(n.time) - 30))), to = timeField(plan ? plan.to : n.time);
   const note = el('textarea', { maxlength: '300', placeholder: t('notePh'), style: 'min-height:60px' });
   const tb = el('button', { class: 'btn full', style: 'justify-content:flex-start' }, task ? T.taskOf(d, task).emoji + ' ' + task : t('pickTask'));
-  tb.addEventListener('click', () => taskPicker(task, (x) => { task = x; tb.textContent = T.taskOf(d, x).emoji + ' ' + x; syncTix(); openSheet(box); }, powers()));
+  tb.addEventListener('click', () => taskPicker(task, (x) => { task = x; tb.textContent = T.taskOf(d, x).emoji + ' ' + x; openSheet(box); }, true));
   const dates = powers() ? null : el('div', { class: 'opts' });
   const dateIn = powers() ? el('input', { type: 'date', value: date }) : null;
   const wb = warnBox();
@@ -2464,12 +2433,11 @@ function didSheet(k, plan, presetDate) {
   add(box, [el('div', { class: 'stitle', text: plan ? t('didIt') : powers() ? t('addDone') : t('iDid') }), kidSel ? [el('label', { class: 'f', text: t('kid') }), kidSel] : el('div', { class: 'muted', text: k.emoji + ' ' + k.name }),
     el('label', { class: 'f', text: t('task') }), tb, el('label', { class: 'f', text: t('date') }), dates || dateIn,
     el('div', { class: 'grid2' }, el('div', null, el('label', { class: 'f', text: t('from') }), f), el('div', null, el('label', { class: 'f', text: t('to') }), to)),
-    tixWrap, el('label', { class: 'f', text: t('noteDone') }), note, wb, e,
+    el('label', { class: 'f', text: t('noteDone') }), note, wb, e,
     el('div', { class: 'sbtns' }, el('button', { class: 'btn', onclick: closeSheet }, t('cancel')), el('button', { class: 'btn pri', style: `background:${k.color}`, onclick: () => {
       if (!task) { e.hidden = false; e.textContent = t('pickTask'); return; }
-      act('addDone', { kid: kidSel ? kidSel.value : k.name, task, date: dateIn ? dateIn.value : date, from: f.value, to: to.value, note: note.value, planRef: plan ? plan.ref : '', tickets: tixWrap.hidden ? 0 : +tix.value }).then((dd) => { closeSheet(); render(); if (dd.result.changed) savedToast(dd); else toast('⭐ ' + task); }).catch((x) => { e.hidden = false; e.textContent = errMsg(x); });
+      act('addDone', { kid: kidSel ? kidSel.value : k.name, task, date: dateIn ? dateIn.value : date, from: f.value, to: to.value, note: note.value, planRef: plan ? plan.ref : '' }).then((dd) => { closeSheet(); render(); if (dd.result.changed) savedToast(dd); else toast('⭐ ' + task); }).catch((x) => { e.hidden = false; e.textContent = errMsg(x); });
     } }, t('save')))]);
-  syncTix();
   [f, to, dateIn, kidSel].filter(Boolean).forEach((x) => { x.addEventListener('change', updW); x.addEventListener('input', updW); });
   updW();
   openSheet(box);
@@ -2679,7 +2647,7 @@ function doneTable() {
       if (w.date !== last) { last = w.date; add(tb, el('tr', null, el('td', { colspan: '6', style: 'font-weight:800;padding-top:12px', text: dlong(w.date) }))); }
       const tk = T.taskOf(d, w.task);
       const open = () => {
-        if (w.status === 'Running') return runSheet(w);
+        if (w.status === 'Running' || w.status === 'Paused') return sessionSheet(w);
         if (w.status === 'Cancelled') { const p = T.byRef(d.plan, w.planRef); if (p) return planSheet(p); return twoTap('dc' + w.ref, () => act('delDone', { ref: w.ref }).then(() => render()).catch((e) => toast(errMsg(e)))); }
         return doneSheet(w);
       };
@@ -2973,7 +2941,6 @@ function reportCard(rk, rep) {
   add(tcard, el('div', { class: 'small', style: 'margin-top:4px', text: `${(T.I18N[LANG] || T.I18N.en).startBal} ${tk.start} · ${(T.I18N[LANG] || T.I18N.en).earned} +${f.Earned || 0} · ${(T.I18N[LANG] || T.I18N.en).granted} ${f.Granted || 0} · ${(T.I18N[LANG] || T.I18N.en).used} ${(f.Used || 0) + (f.Refund || 0)} · ${(T.I18N[LANG] || T.I18N.en).deducted} ${(f.Deducted || 0) + (f['Card deduction'] || 0)}` }));
   add(tcard, el('div', { class: 'b', style: 'margin-top:8px', text: `${t('cardsWeek')}: 🟨 ${rk.cards.yellow} · 🟥 ${rk.cards.red}` }));
   if (rk.cards.pendingDeduction) add(tcard, el('div', { class: 'small', style: 'color:var(--bad)', text: `−${rk.cards.pendingDeduction} 🎟 ${t('pendingDeduct')} (🟥 ${rk.cards.pendingRed} + 🟨 ${rk.cards.pendingYellow}÷3)` }));
-  if (rk.slots.length) add(tcard, el('div', { class: 'small', style: 'margin-top:6px' }, t('slots') + ': ', rk.slots.map((x) => dlabel(x.plan.date) + ' ' + x.plan.task + ' ' + (x.s.state === 'earned' ? '✅' + x.s.n : x.s.state === 'lost' ? '❌' : '…')).join(' · ')));
   add(card, tcard);
   // cards + ledger
   const cards = d.cards.filter((c) => c.kid === k.name && (c.status === 'Active' || (c.date >= rep.ws && c.date <= rep.we)));
